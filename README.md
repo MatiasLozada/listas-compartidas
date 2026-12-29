@@ -2,13 +2,13 @@
 
 Aplicación web en español para organizar compras, pendientes y rutinas con familiares y amigos. Inspirada en las antiguas tablillas de arcilla de Uruk. React + Vite, Python + FastAPI y SQLite. Diseño pensado primero para teléfonos; funciona también en escritorio.
 
-## Funciones (2.0)
+## Funciones (2.1)
 
 - Registro e inicio de sesión con un usuario único (sin distinguir mayúsculas) y nombre visible que puede repetirse. Contraseñas derivadas con PBKDF2-SHA256, sal individual, tokens de sesión aleatorios almacenados por hash; cookies HttpOnly/SameSite Strict y Secure en HTTPS. Límite de intentos de login y registro.
 - Crear salas con código de invitación, ingresar con la cuenta y recuperar las salas guardadas en **Mis salas**. Compartir el código solo con personas de confianza; todos los miembros pueden leer y modificar esa sala. En un servidor configurado con clave de creación, se requiere esa clave para crear, no para ingresar.
 - Tableros simples o con varias listas ordinarias: Pendientes, Hechos e historial por persona, con autor identificado por su usuario.
-- Eventos anteriores (puntuales, diarios, semanales) conservados en su sección, sin convertirlos automáticamente.
-- **Listas calendarizadas** independientes por sala: programar una actividad una sola vez, diariamente o en varios días de la semana; fechas inicial y final opcional para recurrentes. Marcar cada ocurrencia aceptada, rechazada o pendiente y consultar su historial.
+- Eventos anteriores (puntuales, diarios, semanales) conservados dentro del tablero especial **Eventos anteriores**, cuando existen, sin alterar sus marcas.
+- **Tableros calendarizados**: crear el tablero con este tipo, añadir una o varias listas calendarizadas dentro de él y, dentro de cada lista, programar una actividad una sola vez, diariamente o en varios días de la semana; fechas inicial y final opcional para recurrentes. Marcar cada ocurrencia aceptada, rechazada o pendiente y consultar su historial.
 - Resumen mensual de planificados, aceptados, rechazados y pendientes; en Hechos, filtrar aceptados/rechazados. Si un evento se repite lunes y miércoles, basta una definición de la actividad. Un mismo cambio repetido es idempotente.
 
 Los nombres de las marcas de versiones anteriores se conservan, pero se indican como anteriores y no verificados. No se asignan retroactivamente a cuentas. La identidad local se conserva con un identificador numérico y un username inmutable. No se implementó recuperación de contraseña ni vinculación con Google todavía; conservar la contraseña. La futura integración puede añadir identidad externa, identificadores de eventos, horas y zonas horarias sin reemplazar las cuentas o recurrencias existentes.
@@ -32,11 +32,11 @@ Compilar con npm run build dentro de frontend. LISTAS_DB permite seleccionar otr
 
 ## Datos y migraciones
 
-El esquema v4 agrega cuentas, sesiones, pertenencias de sala, IDs de autores y entidades calendarizadas de forma aditiva. Todas las filas, códigos y marcas anteriores se conservan. Antes de migrar una base v3, verificar una copia consistente sin modificar el origen:
+El esquema v5 añade la relación tablero → lista calendarizada y conserva las cuentas, sesiones, salas, eventos, respuestas e historial del esquema v4. Las listas calendarizadas de la versión 2.0 aparecen dentro de tableros del mismo nombre; no se cambian sus identificadores. Antes de migrar una base v3 o v4, verificar una copia consistente sin modificar el origen:
 
     python -m backend.verify_uruk_migration --source backend/data/listas.sqlite3
 
-Store realiza una copia de seguridad previa y una migración transaccional; los IDs de autores anteriores quedan NULL. No ejecutar dos versiones del backend sobre la misma base. Tras migrar, cada miembro debe crear su cuenta, ingresar con el código de sala previo y podrá volver a las salas desde Mis salas. No subir bases ni respaldos al repo. Las fechas son YYYY-MM-DD y la hora del cambio se almacena en UTC. La recurrencia calcula las ocurrencias del mes; no materializa eventos infinitos.
+Store realiza una copia de seguridad previa y una migración transaccional; los IDs de autores anteriores quedan NULL. No ejecutar dos versiones del backend sobre la misma base. Los miembros que ya tienen cuenta conservan su usuario, contraseña, sesión y pertenencia. Los usuarios que vienen de una versión sin cuentas deben registrarse e ingresar una vez con el código de sala previo. No subir bases ni respaldos al repo. Las fechas son YYYY-MM-DD y la hora del cambio se almacena en UTC. La recurrencia calcula las ocurrencias del mes; no materializa eventos infinitos.
 
 ## API
 
@@ -49,7 +49,7 @@ Ruta base /api/v1. Las rutas de cuenta establecen cookie de sesión; recursos de
 | GET | /auth/me, /auth/rooms | Cuenta y salas |
 | POST | /auth/logout | Revocar sesión |
 | POST | /rooms, /rooms/join | Crear e ingresar |
-| GET/POST | /boards | Tableros |
+| GET/POST | /boards | Tableros simple, multiple o calendarized |
 | GET/POST | /boards/{id}/lists | Listas ordinarias |
 | GET/POST | /lists/{id}/items | Elementos ordinarios |
 | PUT | /items/{id}/completion | completed |
@@ -57,7 +57,8 @@ Ruta base /api/v1. Las rutas de cuenta establecen cookie de sesión; recursos de
 | GET/POST | /events | Eventos anteriores |
 | PUT | /events/{id}/occurrences/{date} | completed |
 | GET | /events/{id}/history | Historial |
-| GET/POST | /calendar-lists | Listas calendarizadas |
+| GET/POST | /boards/{id}/calendar-lists | Listas del tablero calendarizado |
+| GET/POST | /calendar-lists | Compatibilidad con Uruk 2.0; no usado por la interfaz |
 | POST | /calendar-lists/{id}/events | title, start_date, end_date, recurrence, weekdays (lunes=0) |
 | GET | /calendar-lists/{id}/month?year=2027&month=1 | Ocurrencias y contadores mensuales |
 | PUT | /calendar-events/{id}/occurrences/{date} | status: pending/accepted/rejected |

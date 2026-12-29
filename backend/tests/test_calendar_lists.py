@@ -5,7 +5,7 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
-from backend.calendar_lists import CalendarLists, migrate_calendar
+from backend.calendar_lists import CalendarLists, migrate_calendar, migrate_calendar_boards
 from backend.store import DomainError
 
 
@@ -37,8 +37,10 @@ class CalendarListsTest(unittest.TestCase):
         with self.store.connect() as db:
             db.execute("CREATE TABLE rooms(id INTEGER PRIMARY KEY)")
             db.executemany("INSERT INTO rooms VALUES (?)", [(1,), (2,)])
+            db.execute("CREATE TABLE boards(id INTEGER PRIMARY KEY, room_id INTEGER REFERENCES rooms(id), name TEXT, kind TEXT)")
             migrate_calendar(db)
             migrate_calendar(db)
+            migrate_calendar_boards(db)
         self.calendar = CalendarLists(self.store)
         self.list_id = self.calendar.create_list(1, "Kine", MATIAS)["id"]
 

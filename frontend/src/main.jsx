@@ -57,6 +57,7 @@ function BoardForm({ onSave, busy }) {
     <label>Tipo de tablero<select value={kind} disabled={busy} onChange={e => setKind(e.target.value)}>
       <option value="simple">Tablero simple · una lista</option>
       <option value="multiple">Tablero con varias listas</option>
+      <option value="calendarized">Tablero calendarizado</option>
     </select></label>
     <button disabled={busy || !name.trim()}>Crear tablero</button>
   </form>;
@@ -132,18 +133,16 @@ function ListView({ list, code, revision, busy, action, refresh }) {
   </section>;
 }
 
-function EventsView({ code, revision, busy, action, refresh }) {
+function EventsView({ board, onBack, code, revision, busy, action, refresh }) {
   const [day, setDay] = useState(today);
-  const [title, setTitle] = useState('');
-  const [recurrence, setRecurrence] = useState('once');
-  const [startDate, setStartDate] = useState(today);
   const [history, setHistory] = useState(null);
   const { data: events, loading, error } = useRemote('/events?start=' + day + '&end=' + day, code, revision);
   const blocked = busy || loading;
   const occurrences = events.flatMap(task => task.occurrences.map(o => ({ task, ...o })));
   return <section className="panel main-panel" aria-busy={loading}>
-    <div className="section-header"><div><p className="eyebrow">FECHAS Y RUTINAS DE LA SALA</p><h2>Eventos</h2></div><button className="secondary" disabled={blocked} onClick={refresh}>Actualizar</button></div>
-    <p className="muted">Los eventos son independientes de las listas. Los anteriores conservan su origen, sus marcas y su historial.</p>
+    <button className="text-button" onClick={onBack}>‹ Volver a las listas calendarizadas</button>
+    <div className="section-header"><div><p className="eyebrow">TABLERO CALENDARIZADO · {board.name}</p><h2>Eventos anteriores</h2></div><button className="secondary" disabled={blocked} onClick={refresh}>Actualizar</button></div>
+    <p className="muted">Los eventos de versiones anteriores conservan sus marcas, origen e historial. Para programar nuevas actividades, volvé a las listas calendarizadas.</p>
     <div className="date-row"><label>Fecha de las recurrentes<input required type="date" disabled={busy} value={day} onChange={e => { if (e.target.value) setDay(e.target.value); }}/></label><p>{occurrences.filter(o => o.completed).length} de {occurrences.length} realizados</p></div>
     <p className="muted">Los eventos puntuales se muestran siempre. Cambiá la fecha para ver otras ocurrencias.</p>
     <Status loading={loading} error={error}/>
@@ -164,15 +163,6 @@ function EventsView({ code, revision, busy, action, refresh }) {
       <button className="text-button" onClick={() => setHistory(t)}>Ver historial</button>
     </div>)}
     {history && <><button className="text-button" onClick={() => setHistory(null)}>Cerrar historial</button><History task={history} kind="events" code={code} revision={revision}/></>}
-    <form className="event-form task-form" onSubmit={async e => {
-      e.preventDefault();
-      if (await action(() => api('/events', { code, method: 'POST', body: { title: title.trim(), recurrence, start_date: startDate } }))) setTitle('');
-    }}>
-      <h3>Agregar evento</h3><label>¿Qué hay que hacer?<input required maxLength={200} disabled={busy} value={title} onChange={e => setTitle(e.target.value)} placeholder="Por ejemplo, regar las plantas"/></label>
-      <div className="form-row"><label>Frecuencia<select value={recurrence} disabled={busy} onChange={e => setRecurrence(e.target.value)}>{Object.entries(frequencies).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-        <label>{recurrence === 'once' ? 'Fecha del evento' : 'Primera ocurrencia'}<input required type="date" disabled={busy} value={startDate} onChange={e => setStartDate(e.target.value)}/></label></div>
-      <button disabled={blocked || !title.trim()}>Agregar evento</button>
-    </form>
   </section>;
 }
 
@@ -191,8 +181,10 @@ function CalendarHistory({ occurrence, title, code, revision }) {
   </div>;
 }
 
-function CalendarView({ code, revision, busy, action, refresh }) {
-  const lists = useRemote('/calendar-lists', code, revision);
+function CalendarView({ board, code, revision, busy, action, refresh }) {
+  const [archived, setArchived] = useState(false);
+  const calendarPath = '/boards/' + board.id + '/calendar-lists';
+  const lists = useRemote(calendarPath, code, revision);
   const [selected, setSelected] = useState(null);
   const [period, setPeriod] = useState(today().slice(0, 7));
   const [tab, setTab] = useState('pending');
@@ -223,14 +215,17 @@ function CalendarView({ code, revision, busy, action, refresh }) {
     await action(() => api('/calendar-events/' + o.event_id + '/occurrences/' + o.date, { code, method: 'PUT', body: { status } }));
   }
   const eventFor = id => events.find(e => e.id === id);
+  if (archived && board.has_legacy_events) return <EventsView board={board} onBack={() => setArchived(false)} {...{code, revision, busy, action, refresh}}/>;
   return <section className="panel main-panel calendar-view" aria-busy={lists.loading || schedule.loading}>
-    <div className="section-header"><div><p className="eyebrow">PLANIFICACIÓN Y SEGUIMIENTO</p><h2>Listas calendarizadas</h2></div><button className="secondary" disabled={busy || lists.loading} onClick={refresh}>Actualizar</button></div>
+    <div className="section-header"><div><p className="eyebrow">TABLERO CALENDARIZADO</p><h2>{board.name}</h2></div><button className="secondary" disabled={busy || lists.loading} onClick={refresh}>Actualizar</button></div>
+    <h3>Listas calendarizadas</h3>
+    {board.has_legacy_events && <button className="secondary legacy-events-nav" disabled={busy} onClick={() => setArchived(true)}>Eventos anteriores</button>}
     <p className="muted">Programá una sola actividad con varios días de la semana. Las decisiones se registran por fecha y por persona.</p>
     <Status loading={lists.loading} error={lists.error}/>
     {!lists.loading && !!lists.data.length && <label>Elegí una lista calendarizada<select value={selected ?? ''} onChange={e => choose(e.target.value ? Number(e.target.value) : null)}><option value="">Seleccionar lista</option>{lists.data.map(l => <option value={l.id} key={l.id}>{l.name}</option>)}</select></label>}
     <details className="calendar-add-list" open={!lists.data.length && !lists.loading ? true : undefined}><summary>Crear lista calendarizada</summary>
       <NameForm label="Nombre de la lista calendarizada" busy={busy || lists.loading} onSave={name => action(async () => {
-        const created = await api('/calendar-lists', { code, method: 'POST', body: { name } }); choose(created.id);
+        const created = await api(calendarPath, { code, method: 'POST', body: { name } }); choose(created.id);
       })}/>
     </details>
     {selected && <div className="calendar-content">
@@ -285,14 +280,13 @@ function CalendarView({ code, revision, busy, action, refresh }) {
 }
 
 function Workspace({ room, actor, leave }) {
-  const [section, setSection] = useState('lists');
   const [board, setBoard] = useState(null);
   const [list, setList] = useState(null);
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const boards = useRemote('/boards', room.code, revision);
-  const lists = useRemote(board && section === 'lists' ? '/boards/' + board.id + '/lists' : '', room.code, revision);
+  const lists = useRemote(board?.kind === 'multiple' ? '/boards/' + board.id + '/lists' : '', room.code, revision);
   const refresh = () => setRevision(v => v + 1);
   const [copied, setCopied] = useState(false);
   async function copyInvitation() {
@@ -300,7 +294,7 @@ function Workspace({ room, actor, leave }) {
     catch { setError('No se pudo copiar. Seleccioná el código manualmente.'); }
   }
   function selectBoard(b) {
-    setSection('lists'); setBoard(b); setError('');
+    setBoard(b); setError('');
     setList(b.kind === 'simple' ? { id: b.list_id, name: b.name } : null);
   }
   async function action(fn) {
@@ -316,17 +310,15 @@ function Workspace({ room, actor, leave }) {
     {error && <p className="error" role="alert">{error}</p>}
     <div className="workspace">
       <aside className="panel">
-        <button className={'nav-item calendar-nav ' + (section === 'calendar' ? 'selected' : '')} disabled={busy} aria-pressed={section === 'calendar'} onClick={() => { setSection('calendar'); setError(''); }}>Listas calendarizadas</button>
-        <button className={'nav-item events-nav ' + (section === 'events' ? 'selected' : '')} disabled={busy} aria-pressed={section === 'events'} onClick={() => { setSection('events'); setError(''); }}>Eventos</button>
-        <hr/><h2><button className={'nav-item boards-nav ' + (section === 'lists' ? 'selected' : '')} aria-pressed={section === 'lists'} disabled={busy} onClick={() => {setSection('lists');setError('');}}>Tableros</button></h2>
+        <h2>Tableros</h2>
         <Status loading={boards.loading} error={boards.error}/>
-        <nav aria-label="Tableros">{boards.data.map(b => <button key={b.id} disabled={busy} className={'nav-item ' + (board?.id === b.id && section === 'lists' ? 'selected' : '')}
-          aria-pressed={board?.id === b.id && section === 'lists'} onClick={() => selectBoard(b)}>{b.name}<small>{b.kind === 'simple' ? 'Una lista' : 'Varias listas'}</small></button>)}</nav>
-        {section === 'lists' && !boards.loading && !boards.error && !boards.data.length && <p className="muted">Creá tu primer tablero.</p>}
-        {section === 'lists' && <BoardForm busy={busy || boards.loading} onSave={body => action(async () => {
+        <nav aria-label="Tableros">{boards.data.map(b => <button key={b.id} disabled={busy} className={'nav-item ' + (board?.id === b.id ? 'selected' : '')}
+          aria-pressed={board?.id === b.id} onClick={() => selectBoard(b)}>{b.name}<small>{b.kind === 'simple' ? 'Una lista' : b.kind === 'calendarized' ? 'Calendarizado' : 'Varias listas'}</small></button>)}</nav>
+        {!boards.loading && !boards.error && !boards.data.length && <p className="muted">Creá tu primer tablero.</p>}
+        {<BoardForm busy={busy || boards.loading} onSave={body => action(async () => {
           const b = await api('/boards', { code: room.code, method: 'POST', body }); selectBoard(b);
         })}/>}
-        {section === 'lists' && board?.kind === 'multiple' && <>
+        {board?.kind === 'multiple' && <>
           <hr/><h2>Listas</h2><Status loading={lists.loading} error={lists.error}/>
           <nav aria-label="Listas">{lists.data.map(l => <button key={l.id} disabled={busy} className={'nav-item ' + (list?.id === l.id ? 'selected' : '')} aria-pressed={list?.id === l.id} onClick={() => { setList(l); setError(''); }}>{l.name}</button>)}</nav>
           <NameForm key={board.id} label="Nueva lista" busy={busy || lists.loading} onSave={name => action(async () => {
@@ -334,10 +326,10 @@ function Workspace({ room, actor, leave }) {
           })}/>
         </>}
       </aside>
-      {section === 'calendar' ? <CalendarView {...props}/> : section === 'events' ? <EventsView {...props}/> : list ? <ListView key={list.id} list={list} {...props}/> :
+      {board?.kind === 'calendarized' ? <CalendarView key={board.id} board={boards.data.find(b => b.id === board.id) || board} {...props}/> : list ? <ListView key={list.id} list={list} {...props}/> :
         <section className="panel main-panel" aria-busy={boards.loading || lists.loading}>
           <div className="section-header"><h2>{board?.name || 'Un lugar para organizarse'}</h2><button className="secondary" disabled={busy || boards.loading || lists.loading} onClick={refresh}>Actualizar</button></div>
-          <div className="empty"><span aria-hidden="true">✓</span><h3>Lo que hacemos en común</h3><p>{board ? 'Elegí o creá una lista para anotar elementos.' : 'Elegí o creá un tablero. Para fechas y rutinas, entrá en Eventos.'}</p></div>
+          <div className="empty"><span aria-hidden="true">✓</span><h3>Lo que hacemos en común</h3><p>{board ? 'Elegí o creá una lista para anotar elementos.' : 'Elegí o creá un tablero. Para fechas y rutinas, creá uno calendarizado.'}</p></div>
         </section>}
     </div>
     <p className="footnote">Compartí el código solo con personas de confianza. Cada cuenta tiene un identificador único. Usá Actualizar para ver cambios de otra persona.</p>
@@ -408,9 +400,9 @@ function App() {
   }
   const label = user ? user.display_name + ' (@' + user.username + ')' : '';
   return <div className="shell">
-    <div className="brand"><span aria-hidden="true">✓</span> Uruk <small>EN COMÚN · LISTAS COMPARTIDAS</small></div>
+    <div className="brand"><span aria-hidden="true">✓</span> Uruk</div>
     {room && user ? <Workspace key={room.id} room={room} actor={label} leave={() => { setRoom(null); setError(''); setCode(''); }}/> : <>
-      <header className="hero"><p className="eyebrow">MENOS MENSAJES. MÁS HECHO.</p><h1>Pequeñas tareas.<br/>Un espacio En Común.</h1><p>Organizá proyectos, pendientes y rutinas con las personas que quieras.</p></header>
+      <header className="hero"><p className="eyebrow">MENOS MENSAJES. MÁS HECHO.</p><h1 className="hero-tagline">Pequeñas tareas en un espacio En Común.</h1><p>Organizá proyectos, pendientes y rutinas con las personas que quieras.</p></header>
       {error && <div className="error" role="alert">{error}</div>}
       {checking ? <p role="status">Cargando tu sesión…</p> : !user ? <AuthForm busy={busy} onAuth={authenticate}/> : <>
         <div className="account-header"><p>Hola, <strong>{label}</strong></p><button className="secondary" disabled={busy} onClick={logout}>Cerrar sesión</button></div>

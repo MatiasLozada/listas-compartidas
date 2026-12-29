@@ -74,7 +74,19 @@ class UrukAPITest(unittest.TestCase):
         marked=self.call(c2,'PUT','/items/'+str(item['id'])+'/completion',{'completed':True,'actor':'Impostor'},code)[1]
         self.assertEqual(marked['completed_by'],'Matías (@matias-b)')
         self.assertEqual(marked['completed_by_id'],b[1]['id'])
-        calendar=self.call(c1,'POST','/calendar-lists',{'name':'Kine'},code)[1]
+        status,board,_=self.call(c1,'POST','/boards',{'name':'Rutinas','kind':'calendarized'},code)
+        self.assertEqual(status,201)
+        self.assertEqual(board['kind'],'calendarized')
+        self.assertEqual(self.call(c1,'POST','/boards/'+str(board['id'])+'/lists',{'name':'invalid'},code)[0],409)
+        lists='/boards/'+str(board['id'])+'/calendar-lists'
+        self.assertEqual(self.call(c1,'GET',lists,code=code)[1],[])
+        calendar=self.call(c1,'POST',lists,{'name':'Kine'},code)[1]
+        other=self.call(c1,'POST',lists,{'name':'Medicacion'},code)[1]
+        self.assertEqual(calendar['board_id'],board['id'])
+        self.assertEqual([r['id'] for r in self.call(c1,'GET',lists,code=code)[1]],[calendar['id'],other['id']])
+        compat=self.call(c1,'POST','/calendar-lists',{'name':'Compat'},code)[1]
+        self.assertNotEqual(compat['board_id'],board['id'])
+        self.assertEqual(next(b for b in self.call(c1,'GET','/boards',code=code)[1] if b['id']==compat['board_id'])['kind'],'calendarized')
         path='/calendar-lists/'+str(calendar['id'])
         event=self.call(c1,'POST',path+'/events',{'title':'Kine','recurrence':'weekly','start_date':'2027-01-01','end_date':'2027-01-31','weekdays':[0,2]},code)[1]
         base='/calendar-events/'+str(event['id'])+'/occurrences/'

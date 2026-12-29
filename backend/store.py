@@ -80,7 +80,7 @@ class Store:
 
     def owned(self, db, kind, item_id, room_id):
         queries = {
-            'boards': "SELECT b.*, CASE WHEN b.kind='simple' THEN (SELECT id FROM lists WHERE board_id=b.id ORDER BY id LIMIT 1) END AS list_id FROM boards b WHERE b.id=? AND b.room_id=?",
+            'boards': "SELECT b.id,b.room_id,b.name,CASE WHEN cb.board_id IS NOT NULL THEN 'calendarized' ELSE b.kind END AS kind, CASE WHEN b.kind='simple' AND cb.board_id IS NULL THEN (SELECT id FROM lists WHERE board_id=b.id ORDER BY id LIMIT 1) END AS list_id, COALESCE(cb.has_legacy_events,0) AS has_legacy_events FROM boards b LEFT JOIN calendar_boards cb ON cb.board_id=b.id WHERE b.id=? AND b.room_id=?",
             'lists': 'SELECT l.* FROM lists l JOIN boards b ON b.id=l.board_id WHERE l.id=? AND b.room_id=?',
             'tasks': 'SELECT t.*, t.source_list_id AS list_id FROM scheduled_events t WHERE t.id=? AND t.room_id=?',
             'items': 'SELECT i.* FROM items i JOIN lists l ON l.id=i.list_id JOIN boards b ON b.id=l.board_id WHERE i.id=? AND b.room_id=?',
@@ -88,16 +88,23 @@ class Store:
         row = db.execute(queries[kind], (item_id, room_id)).fetchone()
         if not row:
             raise DomainError('Recurso no encontrado en esta sala.', 404)
-        return dict(row)
+        result = dict(row)
+        if kind == 'boards':
+            result['has_legacy_events'] = bool(result['has_legacy_events'])
+        return result
 
     def boards(self, room_id):
         with self.connect() as db:
             return [self.owned(db, 'boards', r['id'], room_id) for r in db.execute('SELECT id FROM boards WHERE room_id=? ORDER BY id', (room_id,))]
 
     def create_board(self, room_id, name, kind='multiple'):
-        if kind not in ('simple', 'multiple'):
+        if kind not in ('simple', 'multiple', 'calendarized'):
             raise DomainError('Tipo de tablero inválido.')
         with self.connect() as db:
+            if kind == 'calendarized':
+                from backend.calendar_lists import create_calendar_board
+                board_id = create_calendar_board(db, room_id, name)
+                return self.owned(db, 'boards', board_id, room_id)
             c = db.execute('INSERT INTO boards(room_id,name,kind) VALUES (?,?,?)', (room_id, name, kind))
             board_id = c.lastrowid
             if kind == 'simple':
@@ -113,6 +120,8 @@ class Store:
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             board = self.owned(db, 'boards', board_id, room_id)
+            if board['kind'] == 'calendarized':
+                raise DomainError('Este tablero solo admite listas calendarizadas.', 409)
             if board['kind'] == 'simple':
                 raise DomainError('Un tablero simple ya tiene su única lista.', 409)
             c = db.execute('INSERT INTO lists(board_id,name) VALUES (?,?)', (board_id, name))
@@ -165,6 +174,8 @@ class Store:
             c = db.execute(
                 'INSERT INTO scheduled_events(room_id,source_list_id,title,recurrence,start_date,created_at,created_by,created_by_id) VALUES (?,?,?,?,?,?,?,?)',
                 (room_id, source_list_id, title, recurrence, start_date.isoformat(), now(), actor, actor_id))
+            from backend.calendar_lists import ensure_legacy_board
+            ensure_legacy_board(db, room_id)
             return self.owned(db, 'tasks', c.lastrowid, room_id)
 
     def room_events(self, room_id, start, end):

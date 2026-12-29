@@ -53,6 +53,41 @@ def migrate_calendar(db):
         db.execute(statement)
 
 
+def create_calendar_board(db, room_id, name, *, legacy=False):
+    """Insert a real board plus the additive calendar kind marker."""
+    cursor = db.execute("INSERT INTO boards(room_id,name,kind) VALUES (?,?,'multiple')", (room_id, name))
+    board_id = cursor.lastrowid
+    db.execute("INSERT INTO calendar_boards(board_id,has_legacy_events) VALUES (?,?)", (board_id, int(legacy)))
+    return board_id
+
+
+def ensure_legacy_board(db, room_id):
+    row = db.execute("""SELECT b.id FROM boards b JOIN calendar_boards cb ON cb.board_id=b.id
+        WHERE b.room_id=? AND cb.has_legacy_events=1""", (room_id,)).fetchone()
+    return row[0] if row else create_calendar_board(db, room_id, 'Eventos anteriores', legacy=True)
+
+
+def migrate_calendar_boards(db):
+    """Preserve all v4 IDs/history; attach standalone calendars to real boards."""
+    db.execute("""CREATE TABLE calendar_boards (
+        board_id INTEGER PRIMARY KEY REFERENCES boards(id),
+        has_legacy_events INTEGER NOT NULL DEFAULT 0 CHECK(has_legacy_events IN (0,1))
+    )""")
+    db.execute("ALTER TABLE calendar_lists ADD COLUMN board_id INTEGER REFERENCES boards(id)")
+    for row in db.execute("SELECT id,room_id,name FROM calendar_lists ORDER BY id").fetchall():
+        board_id = create_calendar_board(db, row[1], row[2])
+        db.execute("UPDATE calendar_lists SET board_id=? WHERE id=?", (board_id, row[0]))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scheduled_events'").fetchone():
+        for row in db.execute("SELECT DISTINCT room_id FROM scheduled_events ORDER BY room_id").fetchall():
+            ensure_legacy_board(db, row[0])
+    db.execute("CREATE INDEX calendar_lists_board ON calendar_lists(board_id)")
+    for op in ('INSERT','UPDATE'):
+        db.execute("""CREATE TRIGGER calendar_lists_board_""" + op.lower() + """ BEFORE """ + op + """ ON calendar_lists
+            WHEN NOT EXISTS(SELECT 1 FROM boards b JOIN calendar_boards cb ON cb.board_id=b.id
+                            WHERE b.id=NEW.board_id AND b.room_id=NEW.room_id)
+            BEGIN SELECT RAISE(ABORT,'calendar list requires a calendarized board in its room'); END""")
+
+
 def _text(value, maximum, field):
     if not isinstance(value, str) or not value.strip() or len(value.strip()) > maximum:
         raise DomainError(f'{field} debe tener entre 1 y {maximum} caracteres.')
@@ -128,7 +163,9 @@ class CalendarLists:
 
     @staticmethod
     def _owned_list(db, room_id, list_id):
-        row = db.execute('SELECT * FROM calendar_lists WHERE id=? AND room_id=?', (list_id, room_id)).fetchone()
+        row = db.execute("""SELECT l.* FROM calendar_lists l JOIN boards b ON b.id=l.board_id
+            JOIN calendar_boards cb ON cb.board_id=b.id
+            WHERE l.id=? AND l.room_id=? AND b.room_id=l.room_id""", (list_id, room_id)).fetchone()
         if row is None:
             raise DomainError('Lista calendarizada no encontrada en esta sala.', 404)
         return dict(row)
@@ -136,24 +173,42 @@ class CalendarLists:
     @staticmethod
     def _owned_event(db, room_id, event_id):
         row = db.execute("""SELECT e.* FROM calendar_events e
-            JOIN calendar_lists l ON l.id=e.list_id WHERE e.id=? AND l.room_id=?""", (event_id, room_id)).fetchone()
+            JOIN calendar_lists l ON l.id=e.list_id JOIN boards b ON b.id=l.board_id
+            JOIN calendar_boards cb ON cb.board_id=b.id WHERE e.id=? AND l.room_id=? AND b.room_id=l.room_id""", (event_id, room_id)).fetchone()
         if row is None:
             raise DomainError('Evento calendarizado no encontrado en esta sala.', 404)
         return _event(row)
 
-    def list(self, room_id):
-        with self.store.connect() as db:
-            return [dict(row) for row in db.execute(
-                'SELECT * FROM calendar_lists WHERE room_id=? ORDER BY id', (room_id,))]
+    @staticmethod
+    def _owned_board(db, room_id, board_id):
+        row = db.execute("""SELECT b.id FROM boards b JOIN calendar_boards cb ON cb.board_id=b.id
+            WHERE b.id=? AND b.room_id=?""", (board_id, room_id)).fetchone()
+        if row is None:
+            raise DomainError('Tablero calendarizado no encontrado en esta sala.', 404)
 
-    def create_list(self, room_id, name, actor):
+    def list(self, room_id, board_id=None):
+        with self.store.connect() as db:
+            sql = """SELECT l.* FROM calendar_lists l JOIN boards b ON b.id=l.board_id
+                JOIN calendar_boards cb ON cb.board_id=b.id WHERE l.room_id=? AND b.room_id=l.room_id"""
+            args = [room_id]
+            if board_id is not None:
+                self._owned_board(db, room_id, board_id)
+                sql += ' AND l.board_id=?'
+                args.append(board_id)
+            return [dict(row) for row in db.execute(sql + ' ORDER BY l.id', args)]
+
+    def create_list(self, room_id, name, actor, board_id=None):
         name = _text(name, 100, 'El nombre')
         actor_id, label = _actor(actor)
         with self.store.connect() as db:
             if db.execute('SELECT 1 FROM rooms WHERE id=?', (room_id,)).fetchone() is None:
                 raise DomainError('Sala no encontrada.', 404)
-            cursor = db.execute('INSERT INTO calendar_lists(room_id,name,created_at,created_by,created_by_id) VALUES (?,?,?,?,?)',
-                                (room_id, name, now(), label, actor_id))
+            if board_id is None:  # Compatibility: v4 room-level list creates a real board.
+                board_id = create_calendar_board(db, room_id, name)
+            else:
+                self._owned_board(db, room_id, board_id)
+            cursor = db.execute('INSERT INTO calendar_lists(room_id,name,created_at,created_by,created_by_id,board_id) VALUES (?,?,?,?,?,?)',
+                                (room_id, name, now(), label, actor_id, board_id))
             return self._owned_list(db, room_id, cursor.lastrowid)
 
     def create_event(self, room_id, list_id, title, start_date, end_date, recurrence, weekdays, actor):

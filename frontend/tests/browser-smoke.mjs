@@ -137,14 +137,6 @@ async function button(page, text) {
   })()`);
 }
 const idle = page => page.wait("document.querySelector('.main-panel')?.getAttribute('aria-busy') === 'false'");
-async function task(page, title, frequency) {
-  await setValue(page, '.task-form input[type=text], .task-form input:not([type])', title);
-  await setValue(page, '.task-form select', frequency);
-  await setValue(page, '.task-form input[type=date]', '2026-12-24');
-  await button(page, 'Agregar evento');
-  await page.wait(`[...document.querySelectorAll('.task-check span')].some(e => e.textContent === ${q(title)})`);
-  await idle(page);
-}
 async function screenshot(page, name) {
   // Headless Chromium may stall when capturing an inactive tab after emulation.
   // Capture failures are reported separately and never skip functional assertions.
@@ -211,11 +203,16 @@ try {
     await page.wait("document.querySelector('.entry-grid')");
   }
   const first = await newPage();
-  assert.match(await first.eval('document.body.innerText'), /Pequeñas tareas/);
+  assert.equal(await first.eval("document.querySelector('.hero-tagline').textContent"), 'Pequeñas tareas en un espacio En Común.');
+  assert.equal(await first.eval("document.querySelector('.hero-tagline br, .brand small')"), null);
+  assert.equal(await first.eval("document.querySelector('.hero-tagline').getBoundingClientRect().height <= parseFloat(getComputedStyle(document.querySelector('.hero-tagline')).lineHeight) + 1"), true);
   await screenshot(first, 'inicio-escritorio');
-  await first.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
-  assert.equal(await first.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
-  await screenshot(first,'login-movil-320');
+  for (const width of [320, 390]) {
+    await first.send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});
+    assert.equal(await first.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
+    assert.equal(await first.eval("document.querySelector('.hero-tagline').getBoundingClientRect().height <= parseFloat(getComputedStyle(document.querySelector('.hero-tagline')).lineHeight) + 1"),true);
+    await screenshot(first,'login-movil-' + width);
+  }
   await first.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   await register(first, 'matias-a', 'Matías');
   await setValue(first, '.entry-grid .inline-form input', '   ');
@@ -329,9 +326,21 @@ try {
   assert.equal(await second.eval("document.querySelector('[data-tab=pending]').getAttribute('aria-selected')"), 'true');
   pass('Sala compartida con dos cuentas Matías de distinto usuario y pestañas navegables con teclado');
 
-  await button(first,'Listas calendarizadas');
-  await first.wait("document.querySelector('.calendar-view')");
+  assert.equal(await first.eval("document.querySelector('.calendar-nav, .events-nav')"), null);
+  assert.equal(await first.eval("document.querySelector('.calendar-view')"), null);
+  // Create two distinct calendar boards before adding lists to one.
+  await setValue(first, '.board-form input', 'Personal');
+  await setValue(first, '.board-form select', 'calendarized');
+  await click(first, '.board-form button');
+  await first.wait("document.querySelector('.calendar-view h2')?.textContent === 'Personal'");
   await idle(first);
+  assert.equal(await first.eval("document.querySelector('.calendar-view select')"), null);
+  await setValue(first, '.board-form input', 'Salud');
+  await setValue(first, '.board-form select', 'calendarized');
+  await click(first, '.board-form button');
+  await first.wait("document.querySelector('.calendar-view h2')?.textContent === 'Salud'");
+  await idle(first);
+  assert.equal(await first.eval("document.querySelector('.calendar-view select')"), null);
   await setValue(first,'.calendar-add-list .inline-form input','Kinesiología');
   await first.wait("document.querySelector('.calendar-add-list .inline-form button')?.disabled === false");
   await click(first,'.calendar-add-list .inline-form button');
@@ -365,38 +374,36 @@ try {
   assert.equal(await first.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
   await screenshot(first,'calendar-movil-390');
   await first.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
-  pass('Calendario lunes/miércoles: ocho planificados, uno aceptado, uno rechazado, seis pendientes, responsive 320px');
+  pass('Dentro de un tablero calendarizado: Kine lunes/miércoles, ocho planificados, uno aceptado, uno rechazado, seis pendientes, responsive 320 y 390 px');
+  const kineId = await first.eval("document.querySelector('.calendar-view > label select').value");
+  await first.eval("(() => {const details=document.querySelector('.calendar-add-list'); if(!details.open) details.querySelector('summary').click();})()");
+  await setValue(first,'.calendar-add-list .inline-form input','Deporte');
+  await click(first,'.calendar-add-list .inline-form button');
+  await first.wait("document.querySelector('.calendar-view > label select')?.selectedOptions[0]?.textContent === 'Deporte'");
+  await idle(first);
+  assert.deepEqual(await first.eval("[...document.querySelectorAll('.calendar-summary strong')].map(e=>e.textContent)"),['0','0','0','0']);
+  assert.equal(await first.eval("document.querySelectorAll('.calendar-occurrence').length"),0);
+  await setValue(first,'.calendar-form input:not([type])','Natación');
+  await setValue(first,'.calendar-form select','once');
+  await setValue(first,'.calendar-form input[type=date]','2027-01-04');
+  await button(first,'Guardar evento');
+  await first.wait("document.querySelector('.calendar-occurrence')?.textContent.includes('Natación')");
+  await idle(first);
+  await setValue(first,'.calendar-view > label select',kineId);
+  await first.wait("document.querySelectorAll('.calendar-occurrence').length === 6");
+  await idle(first);
+  assert.equal(await first.eval("[...document.querySelectorAll('.calendar-occurrence')].every(e=>e.textContent.includes('Kine') && !e.textContent.includes('Natación'))"),true);
+  assert.deepEqual(await first.eval("[...document.querySelectorAll('.calendar-summary strong')].map(e=>e.textContent)"),['8','1','1','6']);
+  await button(second,'Actualizar'); await idle(second);
+  await button(second,'Personal');
+  await second.wait("document.querySelector('.calendar-view h2')?.textContent === 'Personal'"); await idle(second);
+  assert.equal(await second.eval("document.querySelector('.calendar-view select')"),null);
+  await button(second,'Compra semanal');
+  await second.wait("document.querySelector('.item-form')"); await idle(second);
+  assert.equal(await second.eval("document.querySelector('.calendar-view')"),null);
+  await button(second,'Hechos'); await second.wait("document.querySelectorAll('.task').length === 2");
+  pass('Dos listas calendarizadas por tablero, eventos y conteos aislados entre listas y entre tableros; tableros simples intactos');
 
-  await button(first, 'Eventos');
-  await first.wait("document.querySelector('.event-form')");
-  await idle(first);
-  await setValue(first, '.date-row input', '2026-12-24');
-  await idle(first);
-  await task(first, 'Control anual', 'once');
-  await task(first, 'Regar plantas', 'daily');
-  await task(first, 'Limpiar balcón', 'weekly');
-  assert.equal(await first.eval("document.querySelectorAll('.task').length"), 3);
-  await click(first, '.task:nth-child(2) input');
-  await first.wait("document.querySelector('.task:nth-child(2) input')?.checked === true");
-  await idle(first);
-  await setValue(first, '.date-row input', '2026-12-25');
-  await first.wait("document.querySelectorAll('.task').length === 2 && document.querySelector('.inactive-task')");
-  await idle(first);
-  assert.equal(await first.eval("document.querySelector('.task:nth-child(2) input').checked"), false);
-  await click(first, '.task:nth-child(2) input');
-  await first.wait("document.querySelector('.task:nth-child(2) input')?.checked === true");
-  await idle(first);
-  await click(first, '.task:nth-child(2) input');
-  await first.wait("document.querySelector('.task:nth-child(2) input')?.checked === false");
-  await idle(first);
-  await click(first, '.task:nth-child(2) .text-button');
-  await first.wait("document.querySelectorAll('.history li').length === 3");
-  await setValue(first, '.date-row input', '2026-12-24');
-  await first.wait("document.querySelectorAll('.task').length === 3");
-  await idle(first);
-  assert.equal(await first.eval("document.querySelector('.task:nth-child(2) input').checked"), true);
-  await screenshot(first, 'eventos-escritorio');
-  pass('Eventos separados de listas: puntual, diario, semanal e historial por ocurrencia');
 
   const migrated = await newPage();
   await register(migrated, 'invitado', 'Invitado');
@@ -410,9 +417,12 @@ try {
   await migrated.wait("document.querySelector('.item-form')");
   await idle(migrated);
   assert.equal(await migrated.eval("document.querySelectorAll('.task').length"), 0);
-  await button(migrated, 'Eventos');
-  await migrated.wait("document.querySelector('.event-form')");
+  await migrated.eval("(() => {const board=[...document.querySelectorAll('nav[aria-label=Tableros] button')].find(b=>b.querySelector('small')?.textContent==='Calendarizado'); if(!board) throw Error('Falta tablero calendarizado anterior'); board.click();})()");
+  await migrated.wait("document.querySelector('.legacy-events-nav')");
+  await click(migrated,'.legacy-events-nav');
+  await migrated.wait("document.querySelector('.date-row input')");
   await idle(migrated);
+  assert.equal(await migrated.eval("document.querySelector('.event-form')"),null);
   await setValue(migrated, '.date-row input', '2026-12-24');
   await migrated.wait("document.querySelectorAll('.task').length === 3");
   await idle(migrated);
@@ -422,7 +432,7 @@ try {
   await click(migrated, '.task:nth-child(2) .text-button');
   await migrated.wait("document.querySelectorAll('.history li').length === 3");
   await screenshot(migrated, 'eventos-migrados');
-  pass('Base v1 migrada visible en Eventos con marcas, origen e historial conservados');
+  pass('Base v1 migrada visible solo dentro del tablero calendarizado de eventos anteriores, marcas, origen e historial conservados');
 
   await button(second, 'Hechos');
   for (const width of [390, 320]) {
@@ -431,9 +441,9 @@ try {
     if (width === 390) await screenshot(second, 'lista-movil');
     await first.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true });
     assert.equal(await first.eval('document.documentElement.scrollWidth <= window.innerWidth'), true);
-    if (width === 390) await screenshot(first, 'eventos-movil');
+    if (width === 390) await screenshot(first, 'tablero-calendarizado-movil');
   }
-  pass('Listas y Eventos sin desborde horizontal en 390 y 320 px');
+  pass('Listas simples y calendarizadas sin desborde horizontal en 390 y 320 px');
 
   await stop(backend);
   await button(second, 'Actualizar');
@@ -445,10 +455,10 @@ try {
   await second.wait("document.querySelectorAll('.task').length === 2");
   await idle(second);
   await button(first, 'Actualizar');
-  await first.wait("document.querySelectorAll('.task').length === 3");
+  await first.wait("document.querySelectorAll('.calendar-occurrence').length === 6");
   await idle(first);
-  assert.equal(await first.eval("document.querySelector('.task:nth-child(2) input').checked"), true);
-  pass('Error de conexión, reinicio y persistencia de elementos y eventos');
+  assert.deepEqual(await first.eval("[...document.querySelectorAll('.calendar-summary strong')].map(e=>e.textContent)"),['8','1','1','6']);
+  pass('Error de conexión, reinicio y persistencia de elementos y eventos calendarizados');
 
   await button(first, 'Volver a mis salas');
   await first.wait("document.querySelector('.entry-grid')");
@@ -456,14 +466,13 @@ try {
   await click(first, '.entry-grid .inline-form button');
   await idle(first);
   assert.equal(await first.eval("document.querySelectorAll('nav[aria-label=Tableros] button').length"), 0);
-  await button(first,'Listas calendarizadas');
+  assert.equal(await first.eval("document.querySelector('.calendar-nav, .events-nav, .calendar-view')"),null);
+  await setValue(first, '.board-form input', 'Salud');
+  await setValue(first, '.board-form select', 'calendarized');
+  await click(first, '.board-form button');
   await first.wait("document.querySelector('.calendar-view')");
   await idle(first);
-  assert.equal(await first.eval("document.querySelector('.calendar-view select') === null"),true);
-  await button(first, 'Eventos');
-  await first.wait("document.querySelector('.event-form')");
-  await idle(first);
-  assert.equal(await first.eval("document.querySelectorAll('.task').length"), 0);
+  assert.equal(await first.eval("document.querySelector('.calendar-view select, .legacy-events-nav')"),null);
   pass('Otra sala no ve tableros ni eventos ajenos');
   assert.deepEqual(runtimeErrors, []);
   pass('Sin excepciones JavaScript del navegador');

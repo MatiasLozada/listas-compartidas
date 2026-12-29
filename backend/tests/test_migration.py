@@ -27,11 +27,18 @@ class MigrationTest(unittest.TestCase):
         create_legacy(self.path)
         self.before = snapshot(self.path)
 
+    def assert_legacy_preserved(self):
+        current = snapshot(self.path)
+        old_board_ids = {row[0] for row in self.before['boards']}
+        current['boards'] = [row for row in current['boards'] if row[0] in old_board_ids]
+        self.assertEqual(current, self.before)
+
     def test_additive_migration_preserves_every_legacy_row(self):
         store = Store(self.path)
-        self.assertEqual(snapshot(self.path), self.before)
+        self.assert_legacy_preserved()
         self.assertEqual(snapshot(store.migration_backup), self.before)
         self.assertEqual(store.boards(1)[0]['kind'], 'multiple')
+        self.assertEqual([b['name'] for b in store.boards(1) if b['has_legacy_events']], ['Eventos anteriores'])
         rows = store.room_events(1, date(2026,12,24), date(2026,12,31))
         self.assertEqual([r['id'] for r in rows], [7,8,9])
         self.assertEqual(rows[0]['source_list_id'], 5)
@@ -58,7 +65,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(len(list((self.path.parent/'backups').glob('*.sqlite3'))),1)
         self.assertEqual(len(reopened.history(1,8)),4)
         self.assertEqual(reopened.items(1,5)[0]['completed_at'],mark['completed_at'])
-        self.assertEqual(snapshot(self.path),self.before)
+        self.assert_legacy_preserved()
 
     def test_failure_at_final_step_rolls_back_schema_and_copies(self):
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -67,7 +74,7 @@ class MigrationTest(unittest.TestCase):
                 BEGIN SELECT RAISE(ABORT,'injected failure'); END;""")
         with self.assertRaisesRegex(sqlite3.IntegrityError,'injected failure'):
             Store(self.path)
-        self.assertEqual(snapshot(self.path),self.before)
+        self.assert_legacy_preserved()
         with closing(sqlite3.connect(self.path)) as db, db:
             self.assertEqual([r[1] for r in db.execute('PRAGMA table_info(boards)')],['id','room_id','name'])
             self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE name='scheduled_events'").fetchall(),[])
@@ -95,7 +102,7 @@ class MigrationTest(unittest.TestCase):
 
     def test_v2_to_v3_preserves_existing_items_and_events(self):
         # Produce actual v2 schema (same migration path, skipping only v3).
-        with patch('backend.migrations.migrate_authorship'), patch('backend.migrations.migrate_uruk'):
+        with patch('backend.migrations.migrate_authorship'), patch('backend.migrations.migrate_uruk'), patch('backend.migrations.migrate_board_hierarchy'):
             Store(self.path)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT INTO items(id,list_id,title,created_at,completed_at) VALUES(1,5,'Pan','2026-12-24T10:00:00+00:00','2026-12-24T11:00:00+00:00')")
@@ -106,7 +113,7 @@ class MigrationTest(unittest.TestCase):
         with store.connect() as db:
             for table, rows in before.items():
                 self.assertEqual([tuple(r)[:len(rows[0])] for r in db.execute('SELECT * FROM '+table+' ORDER BY rowid')], rows)
-            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 4)
+            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 5)
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
         self.assertIsNone(store.items(1,5)[0]['created_by'])
         self.assertIsNone(store.items(1,5)[0]['completed_by'])
@@ -121,4 +128,4 @@ class MigrationTest(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db, db:
             with self.assertRaisesRegex(sqlite3.IntegrityError,'archived'):
                 db.execute("UPDATE tasks SET title='Old writer' WHERE id=7")
-        self.assertEqual(snapshot(self.path),self.before)
+        self.assert_legacy_preserved()

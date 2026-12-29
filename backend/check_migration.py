@@ -37,8 +37,12 @@ def verify(source, output):
     store = Store(candidate)
     after = read_rows(candidate)
     for table in TABLES:
-        comparable = [{key: row[key] for key in reference} for row, reference in zip(after[table], before[table])]
-        assert len(after[table]) == len(before[table]) and comparable == before[table], table + ': changed legacy data'
+        rows = after[table]
+        if table == 'boards':
+            ids = {r['id'] for r in before[table]}
+            rows = [r for r in rows if r['id'] in ids]
+        comparable = [{key: row[key] for key in reference} for row, reference in zip(rows, before[table])]
+        assert len(rows) == len(before[table]) and comparable == before[table], table + ': changed legacy data'
     with store.connect() as db:
         expected_events = db.execute("""SELECT t.id,b.room_id,t.list_id,t.title,t.recurrence,t.start_date,t.created_at
             FROM tasks t JOIN lists l ON l.id=t.list_id JOIN boards b ON b.id=l.board_id ORDER BY t.id""").fetchall()

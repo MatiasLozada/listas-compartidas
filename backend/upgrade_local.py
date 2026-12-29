@@ -48,12 +48,16 @@ def upgrade(path, port=8000):
     store = Store(path)
     after = read_rows(path)
     for table in before:
-        assert len(before[table]) == len(after[table]), table + ': cantidad alterada'
-        assert [{key: row[key] for key in ref} for row, ref in zip(after[table], before[table])] == before[table], table + ': datos alterados'
+        rows = after[table]
+        if table == 'boards':
+            ids = {r['id'] for r in before[table]}
+            rows = [r for r in rows if r['id'] in ids]
+        assert len(before[table]) == len(rows), table + ': cantidad alterada'
+        assert [{key: row[key] for key in ref} for row, ref in zip(rows, before[table])] == before[table], table + ': datos alterados'
     with store.connect() as db:
         assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
         assert not db.execute('PRAGMA foreign_key_check').fetchall()
-        assert db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0] == 4
+        assert db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0] == 5
         expected = db.execute("""SELECT t.id,b.room_id,t.list_id,t.title,t.recurrence,t.start_date,t.created_at
             FROM tasks t JOIN lists l ON l.id=t.list_id JOIN boards b ON b.id=l.board_id ORDER BY t.id""").fetchall()
         actual = db.execute("""SELECT id,room_id,source_list_id,title,recurrence,start_date,created_at

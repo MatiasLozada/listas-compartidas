@@ -28,7 +28,7 @@ class RoomInput(NameInput):
 
 
 class BoardInput(NameInput):
-    kind: Literal['simple', 'multiple'] = 'multiple'
+    kind: Literal['simple', 'multiple', 'calendarized'] = 'multiple'
 
 
 class ActorInput(BaseModel):
@@ -88,7 +88,7 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False):
     cookie_name = 'uruk_session'
     signup_attempts = deque()
     signup_lock = Lock()
-    app = FastAPI(title='Uruk · Listas compartidas', version='2.0.0', description='API de salas con cuenta, código de invitación y calendario.')
+    app = FastAPI(title='Uruk · Listas compartidas', version='2.1.0', description='API de salas con cuenta, código de invitación y calendario.')
     # Legacy mode is used only by isolated regression tests; the real app always requires a session.
     app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173', 'http://127.0.0.1:5173'],
                        allow_methods=['GET', 'POST', 'PUT'], allow_headers=['Content-Type', 'X-Room-Code'])
@@ -261,6 +261,15 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False):
     @app.get('/api/v1/events/{event_id}/history')
     def event_history(event_id: int, current: Room):
         return store.history(current['id'], event_id)
+
+    @app.get('/api/v1/boards/{board_id}/calendar-lists')
+    def board_calendar_lists(board_id: int, current: Room):
+        calendar_actor(current)
+        return calendar.list(current['id'], board_id)
+
+    @app.post('/api/v1/boards/{board_id}/calendar-lists', status_code=201)
+    def board_calendar_create_list(board_id: int, body: NameInput, current: Room):
+        return calendar.create_list(current['id'], body.name, calendar_actor(current), board_id)
 
     @app.get('/api/v1/calendar-lists')
     def calendar_lists(current: Room):
