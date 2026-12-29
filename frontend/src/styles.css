@@ -646,3 +646,11 @@ button.reject, button.danger { color: #933b2b; background: #fff4f1; border-color
 /* Compact tagline: one natural sentence, never forced onto two lines. */
 .hero-tagline { font-size: clamp(.9rem, 4.5vw, 1.4rem); line-height: 1.23; font-weight: 800; letter-spacing: -.035em; margin: 2px 0 8px; }
 .legacy-events-nav { width: 100%; margin-bottom: 8px; }
+/* Invitation links share the existing room code without putting it in HTTP URLs. */
+.invite-actions { flex-wrap: wrap; gap: 8px; justify-content: flex-start; }
+.invite-link-details { flex: 1 0 100%; min-width: 0; }
+.invite-link-details summary { cursor: pointer; font-size: .82rem; font-weight: 650; }
+.invite-link-details input { width: 100%; min-width: 0; font-size: .85rem; }
+.invitation-notice { max-width: 480px; margin: 0 auto 14px; background: #e4eee4; }
+.invitation-notice p { margin: 5px 0 8px; }
+.invitation-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

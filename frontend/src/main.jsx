@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api } from './api';
 import './styles.css';
@@ -11,6 +11,23 @@ const stamp = value => new Date(value).toLocaleString('es-AR');
 const dayLabel = value => new Date(value + 'T12:00:00').toLocaleDateString('es-AR');
 const authorLabel = (value, id) => value ? (id ? value : value + ' (nombre anterior, sin cuenta verificada)') : 'Persona desconocida';
 const frequencies = { once: 'Puntual', daily: 'Cada día', weekly: 'Cada semana' };
+
+// Keep the invitation code in the fragment, which is not sent with HTTP page requests.
+function invitationFromLocation() {
+  const code = new URLSearchParams(window.location.hash.slice(1)).get('invite');
+  return code ? code.trim().toUpperCase().slice(0, 32) : '';
+}
+function invitationLink(code) {
+  const url = new URL(window.location.pathname, window.location.origin);
+  url.hash = new URLSearchParams({ invite: code }).toString();
+  return url.href;
+}
+function clearInvitationLocation() {
+  if (new URLSearchParams(window.location.hash.slice(1)).has('invite')) {
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+  }
+}
+
 
 function NameForm({ label, onSave, busy }) {
   const [name, setName] = useState('');
@@ -288,10 +305,23 @@ function Workspace({ room, actor, leave }) {
   const boards = useRemote('/boards', room.code, revision);
   const lists = useRemote(board?.kind === 'multiple' ? '/boards/' + board.id + '/lists' : '', room.code, revision);
   const refresh = () => setRevision(v => v + 1);
-  const [copied, setCopied] = useState(false);
-  async function copyInvitation() {
-    try { await navigator.clipboard.writeText(room.code); setCopied(true); }
-    catch { setError('No se pudo copiar. Seleccioná el código manualmente.'); }
+  const [copied, setCopied] = useState('');
+  const [showLink, setShowLink] = useState(false);
+  const link = invitationLink(room.code);
+  async function copyInvitation(kind) {
+    const value = kind === 'link' ? link : room.code;
+    try { await navigator.clipboard.writeText(value); setCopied(kind); }
+    catch {
+      setCopied('');
+      if (kind === 'link') setShowLink(true);
+      else setError('No se pudo copiar. Seleccioná el código manualmente.');
+    }
+  }
+  async function shareInvitation() {
+    if (typeof navigator.share !== 'function') return copyInvitation('link');
+    try {
+      await navigator.share({ title: 'Uruk', text: 'Te invito a mi sala de Uruk.', url: link });
+    } catch (e) { if (e.name !== 'AbortError') await copyInvitation('link'); }
   }
   function selectBoard(b) {
     setBoard(b); setError('');
@@ -306,7 +336,9 @@ function Workspace({ room, actor, leave }) {
   const props = { code: room.code, revision, busy, action, refresh };
   return <>
     <header className="room-header"><div><p className="eyebrow">TU ESPACIO COMPARTIDO</p><h1>{room.name}</h1><p className="muted">Estás usando esta sala como <strong>{actor}</strong>.</p></div><button className="secondary" disabled={busy} onClick={leave}>Volver a mis salas</button></header>
-    <section className="invite"><div><strong>Invitá con este código</strong><p>Compartilo para entrar a esta misma sala.</p></div><div className="invite-actions"><code aria-label="Código de invitación">{room.code}</code><button className="secondary" onClick={copyInvitation}>{copied ? 'Copiado' : 'Copiar código'}</button></div></section>
+    <section className="invite"><div><strong>Invitá a esta sala</strong><p>Compartí el enlace o el código con personas de confianza.</p></div><div className="invite-actions"><code aria-label="Código de invitación">{room.code}</code><button className="secondary" onClick={() => copyInvitation('code')}>{copied === 'code' ? 'Código copiado' : 'Copiar código'}</button><button className="secondary" onClick={() => copyInvitation('link')}>{copied === 'link' ? 'Enlace copiado' : 'Copiar enlace'}</button>{typeof navigator.share === 'function' && <button className="secondary" onClick={shareInvitation}>Compartir enlace</button>}</div>
+      <details className="invite-link-details" open={showLink} onToggle={e => setShowLink(e.currentTarget.open)}><summary>Ver enlace de invitación</summary><label>Enlace de invitación<input readOnly value={link} onFocus={e => e.target.select()}/></label></details>
+    </section>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="workspace">
       <aside className="panel">
@@ -332,12 +364,12 @@ function Workspace({ room, actor, leave }) {
           <div className="empty"><span aria-hidden="true">✓</span><h3>Lo que hacemos en común</h3><p>{board ? 'Elegí o creá una lista para anotar elementos.' : 'Elegí o creá un tablero. Para fechas y rutinas, creá uno calendarizado.'}</p></div>
         </section>}
     </div>
-    <p className="footnote">Compartí el código solo con personas de confianza. Cada cuenta tiene un identificador único. Usá Actualizar para ver cambios de otra persona.</p>
+    <p className="footnote">Compartí el código o enlace solo con personas de confianza. Cada cuenta tiene un identificador único. Usá Actualizar para ver cambios de otra persona.</p>
   </>;
 }
 
-function AuthForm({ onAuth, busy }) {
-  const [register, setRegister] = useState(false);
+function AuthForm({ onAuth, busy, invited = false }) {
+  const [register, setRegister] = useState(invited);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -369,9 +401,35 @@ function App() {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  async function loadRooms() {
-    try { setRooms(await api('/auth/rooms')); }
-    catch (e) { setError(e.message); }
+  const [invitation, setInvitation] = useState(invitationFromLocation);
+  const attemptedInvitation = useRef('');
+  useEffect(() => {
+    function onHashChange() {
+      const next = invitationFromLocation();
+      attemptedInvitation.current = '';
+      setInvitation(next);
+      if (next) { setRoom(null); setError(''); }
+    }
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+  function cancelInvitation() {
+    clearInvitationLocation();
+    attemptedInvitation.current = '';
+    setInvitation('');
+    setError('');
+  }
+  async function joinInvitation(target) {
+    setBusy(true); setError('');
+    try {
+      const joined = await api('/rooms/join', { method: 'POST', body: { code: target } });
+      setRoom(joined);
+      setCreateKey('');
+      setCode('');
+      clearInvitationLocation();
+      setInvitation('');
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
   }
   useEffect(() => {
     const controller = new AbortController();
@@ -379,7 +437,19 @@ function App() {
     api('/auth/me', { signal: controller.signal }).then(u => setUser(u)).catch(e => { if (e.name !== 'AbortError' && e.status !== 401) setError(e.message); }).finally(() => { if (!controller.signal.aborted) setChecking(false); });
     return () => controller.abort();
   }, []);
-  useEffect(() => { if (user) loadRooms(); }, [user, room?.id]);
+  useEffect(() => {
+    if (!user) return;
+    const controller = new AbortController();
+    api('/auth/rooms', { signal: controller.signal }).then(setRooms).catch(e => { if (e.name !== 'AbortError') setError(e.message); });
+    return () => controller.abort();
+  }, [user, room?.id]);
+  useEffect(() => {
+    if (checking || !user || !invitation || busy) return;
+    const attempt = user.id + ':' + invitation;
+    if (attemptedInvitation.current === attempt) return;
+    attemptedInvitation.current = attempt;
+    joinInvitation(invitation);
+  }, [checking, user, invitation, busy]);
   async function authenticate(register, body) {
     setBusy(true); setError('');
     try { setUser(await api('/auth/' + (register?'register':'login'), { method: 'POST', body })); return true; }
@@ -388,13 +458,13 @@ function App() {
   }
   async function enter(path, body) {
     setBusy(true); setError('');
-    try { setRoom(await api(path, { method: 'POST', body })); setCreateKey(''); return true; }
+    try { setRoom(await api(path, { method: 'POST', body })); setCreateKey(''); cancelInvitation(); return true; }
     catch (e) { setError(e.message); return false; }
     finally { setBusy(false); }
   }
   async function logout() {
     setBusy(true); setError('');
-    try { await api('/auth/logout', {method:'POST'}); setUser(null); setRoom(null); setRooms([]); setCode(''); setCreateKey(''); }
+    try { await api('/auth/logout', {method:'POST'}); setUser(null); setRoom(null); setRooms([]); setCode(''); setCreateKey(''); attemptedInvitation.current = ''; }
     catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
@@ -403,14 +473,18 @@ function App() {
     <div className="brand"><span aria-hidden="true">✓</span> Uruk</div>
     {room && user ? <Workspace key={room.id} room={room} actor={label} leave={() => { setRoom(null); setError(''); setCode(''); }}/> : <>
       <header className="hero"><p className="eyebrow">MENOS MENSAJES. MÁS HECHO.</p><h1 className="hero-tagline">Pequeñas tareas en un espacio en común.</h1><p>Organizá proyectos, pendientes y rutinas con las personas que quieras.</p></header>
+      {invitation && <section className="panel invitation-notice" aria-label="Invitación a una sala">
+        <strong>¡Te invitaron a una sala!</strong><p>{user ? (busy ? 'Ingresando a la sala…' : 'Podés volver a intentar ingresar con este enlace.') : 'Creá tu cuenta o iniciá sesión y entrarás automáticamente a la sala.'}</p>
+        <div className="invitation-notice-actions">{user && !busy && <button className="secondary" onClick={() => joinInvitation(invitation)}>Reintentar invitación</button>}<button className="text-button" disabled={busy} onClick={cancelInvitation}>Cancelar invitación</button></div>
+      </section>}
       {error && <div className="error" role="alert">{error}</div>}
-      {checking ? <p role="status">Cargando tu sesión…</p> : !user ? <AuthForm busy={busy} onAuth={authenticate}/> : <>
+      {checking ? <p role="status">Cargando tu sesión…</p> : !user ? <AuthForm key={invitation ? 'invited' : 'normal'} busy={busy} onAuth={authenticate} invited={!!invitation}/> : <>
         <div className="account-header"><p>Hola, <strong>{label}</strong></p><button className="secondary" disabled={busy} onClick={logout}>Cerrar sesión</button></div>
-        {!!rooms.length && <section className="panel my-rooms"><h2>Mis salas</h2><div className="room-grid">{rooms.map(r => <button className="nav-item" key={r.id} onClick={()=>{setRoom(r);setError('');}}>{r.name}<small>Abrir sala</small></button>)}</div></section>}
+        {!!rooms.length && <section className="panel my-rooms"><h2>Mis salas</h2><div className="room-grid">{rooms.map(r => <button className="nav-item" key={r.id} disabled={busy} onClick={()=>{setRoom(r);cancelInvitation();}}>{r.name}<small>Abrir sala</small></button>)}</div></section>}
         <div className="entry-grid">
-          <section className="panel"><span className="step">01 / EMPEZAR</span><h2>Creá una sala</h2><p className="muted">Un lugar para los planes de todos los días.</p>{requiresKey && <label>Clave para crear salas<input type="password" maxLength={200} autoComplete="off" value={createKey} onChange={e => setCreateKey(e.target.value)}/></label>}<NameForm label="Nombre de la sala" busy={busy || (requiresKey && !createKey)} onSave={name => enter('/rooms', { name, ...(requiresKey ? { create_key: createKey } : {}) })}/></section>
+          <section className="panel"><span className="step">01 / EMPEZAR</span><h2>Creá una sala</h2><p className="muted">Un lugar para los planes de todos los días.</p>{requiresKey && <label>Clave privada de creación<input type="password" maxLength={200} autoComplete="off" value={createKey} onChange={e => setCreateKey(e.target.value)}/><small className="muted">Solo para crear salas. No es el código de invitación.</small></label>}<NameForm label="Nombre de la sala" busy={busy || (requiresKey && !createKey)} onSave={name => enter('/rooms', { name, ...(requiresKey ? { create_key: createKey } : {}) })}/></section>
           <section className="panel"><span className="step">02 / SUMARSE</span><h2>¿Ya te invitaron?</h2><p className="muted">Ingresá el código que te compartieron. Las salas anteriores siguen disponibles con sus códigos.</p><form onSubmit={e => { e.preventDefault(); enter('/rooms/join', { code: code.trim() }); }}><label>Código de sala<input required maxLength={32} autoCapitalize="characters" autoComplete="off" spellCheck={false} value={code} onChange={e => setCode(e.target.value.toUpperCase())} placeholder="ABCDEFGHIJ"/></label><button disabled={busy || !code.trim()}>Entrar a la sala</button></form></section>
-        </div><p className="footnote">Tu sesión identifica tus cambios. Compartí el código de las salas únicamente con personas de confianza. Conservá la contraseña: todavía no hay una recuperación automática.</p>
+        </div><p className="footnote">Tu sesión identifica tus cambios. Compartí el código o enlace de las salas únicamente con personas de confianza. Conservá la contraseña: todavía no hay una recuperación automática.</p>
       </>}
     </>}
   </div>;

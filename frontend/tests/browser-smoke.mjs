@@ -180,7 +180,7 @@ try {
   }, 'iniciar Edge');
   const version = await (await fetch('http://127.0.0.1:' + debugPort + '/json/version')).json();
   const browserCDP = new CDP(version.webSocketDebuggerUrl);
-  async function newPage() {
+  async function newPage(destination = url) {
     const { browserContextId } = await browserCDP.send('Target.createBrowserContext');
     const { targetId } = await browserCDP.send('Target.createTarget', { url: 'about:blank', browserContextId });
     const targets = await (await fetch('http://127.0.0.1:' + debugPort + '/json/list')).json();
@@ -189,7 +189,7 @@ try {
     await page.send('Page.enable');
     await page.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-    await page.send('Page.navigate', { url });
+    await page.send('Page.navigate', { url: destination });
     await page.wait("document.querySelector('.auth-panel')");
     return page;
   }
@@ -325,6 +325,59 @@ try {
   await second.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowLeft', code: 'ArrowLeft' });
   assert.equal(await second.eval("document.querySelector('[data-tab=pending]').getAttribute('aria-selected')"), 'true');
   pass('Sala compartida con dos cuentas Matías de distinto usuario y pestañas navegables con teclado');
+
+  // Shareable fragments must retain the invitation through account registration/login.
+  const link = await first.eval("document.querySelector('.invite-link-details input').value");
+  assert.equal(new URL(link).hash, '#invite=' + code);
+  assert.equal(new URL(link).search, '');
+  assert.equal(await first.eval("!![...document.querySelectorAll('.invite-actions button')].find(b => b.textContent==='Copiar enlace')"),true);
+  const invited = await newPage(link);
+  await invited.wait("document.querySelector('.invitation-notice') && document.querySelector('#auth-display')");
+  await invited.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
+  assert.equal(await invited.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
+  await screenshot(invited,'invitacion-registro-movil');
+  await setValue(invited,'#auth-display','Invitada');
+  await setValue(invited,'#auth-username','invitada-link');
+  await setValue(invited,'#auth-password','a test password 123');
+  await click(invited,'#auth-submit');
+  await invited.wait("document.querySelector('.room-header h1')?.textContent === 'Prueba compartida'");
+  await idle(invited);
+  assert.equal(await invited.eval('location.hash'),'');
+  assert.equal(await invited.eval("document.querySelector('.invite code').textContent"),code);
+  assert.equal(await invited.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
+  await button(invited,'Volver a mis salas');
+  await invited.wait("document.querySelectorAll('.my-rooms .nav-item').length===1");
+  await button(invited,'Cerrar sesión');
+  await invited.wait("document.querySelector('.auth-panel')");
+  await invited.send('Page.navigate',{url:link});
+  await invited.wait("document.querySelector('.invitation-notice') && document.querySelector('#auth-display')");
+  await button(invited,'Ya tengo cuenta');
+  await setValue(invited,'#auth-username','invitada-link');
+  await setValue(invited,'#auth-password','a test password 123');
+  await click(invited,'#auth-submit');
+  await invited.wait("document.querySelector('.room-header h1')?.textContent === 'Prueba compartida'");
+  await idle(invited);
+  assert.equal(await invited.eval('location.hash'),'');
+  await button(invited,'Volver a mis salas');
+  await invited.wait("document.querySelectorAll('.my-rooms .nav-item').length===1");
+  await invited.send('Page.navigate',{url:link});
+  await invited.wait("document.querySelector('.room-header h1')?.textContent === 'Prueba compartida'");
+  await idle(invited);
+  assert.equal(await invited.eval('location.hash'),'');
+  await button(invited,'Volver a mis salas');
+  await invited.wait("document.querySelectorAll('.my-rooms .nav-item').length===1");
+  // A bad invitation does not create any membership or get stuck in an auto-retry loop.
+  await invited.send('Page.navigate',{url:url+'/#invite=XXXXXXXXXX'});
+  await invited.wait("document.querySelector('[role=alert]')?.textContent.includes('inválido')");
+  await invited.wait("document.querySelectorAll('.my-rooms .nav-item').length===1 && !document.querySelector('.invitation-notice .secondary')?.disabled");
+  assert.equal(await invited.eval("document.querySelectorAll('.my-rooms .nav-item').length"),1);
+  assert.equal(await invited.eval('location.hash'),'#invite=XXXXXXXXXX');
+  await button(invited,'Cancelar invitación');
+  await invited.wait("!document.querySelector('.invitation-notice')");
+  assert.equal(await invited.eval('location.hash'),'');
+  assert.equal(await invited.eval("document.querySelectorAll('.my-rooms .nav-item').length"),1);
+  pass('Enlace de invitación: registro, inicio de sesión y sesión activa ingresan automáticamente, sin duplicar la sala; invitación inválida cancelable');
+
 
   assert.equal(await first.eval("document.querySelector('.calendar-nav, .events-nav')"), null);
   assert.equal(await first.eval("document.querySelector('.calendar-view')"), null);
