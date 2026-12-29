@@ -5,7 +5,7 @@ export async function api(path, { code, method = 'GET', body, signal } = {}) {
   let response;
   try {
     response = await fetch(base + path, {
-      method, signal,
+      method, signal, credentials: 'same-origin',
       headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(code ? { 'X-Room-Code': code } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {})
     });
@@ -21,7 +21,9 @@ export async function api(path, { code, method = 'GET', body, signal } = {}) {
     throw new Error('La API devolvió una respuesta inesperada. Revisá la configuración del servidor.');
   }
   if (!response.ok) {
-    throw new Error(typeof data.detail === 'string' ? data.detail : 'Revisá los campos: nombre, fecha y frecuencia deben ser válidos.');
+    const error = new Error(typeof data.detail === 'string' ? data.detail : 'Revisá los campos ingresados.');
+    error.status = response.status;
+    throw error;
   }
   return data;
 }

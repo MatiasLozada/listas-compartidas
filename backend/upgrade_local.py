@@ -53,7 +53,7 @@ def upgrade(path, port=8000):
     with store.connect() as db:
         assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
         assert not db.execute('PRAGMA foreign_key_check').fetchall()
-        assert db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0] == 3
+        assert db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0] == 4
         expected = db.execute("""SELECT t.id,b.room_id,t.list_id,t.title,t.recurrence,t.start_date,t.created_at
             FROM tasks t JOIN lists l ON l.id=t.list_id JOIN boards b ON b.id=l.board_id ORDER BY t.id""").fetchall()
         actual = db.execute("""SELECT id,room_id,source_list_id,title,recurrence,start_date,created_at

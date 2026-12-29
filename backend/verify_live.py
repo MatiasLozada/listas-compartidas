@@ -1,4 +1,4 @@
-"""Read-only live API verification. No creation, completion or other writes."""
+"""Historical unauthenticated v1.2 verifier. For Uruk v2 use test_uruk_api and smoke."""
 import argparse
 import json
 import sqlite3

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-VERSION = 3
+VERSION = 4
 
 STATEMENTS = [
     """CREATE TABLE scheduled_events (
@@ -43,7 +43,7 @@ def migrate(db, path):
         raise RuntimeError('La base pertenece a una versión más nueva. No se modificó.')
     if version == VERSION:
         return
-    if version not in (0, 1, 2):
+    if version not in (0, 1, 2, 3):
         raise RuntimeError('Versión de base no compatible.')
     if db.execute('PRAGMA foreign_key_check').fetchone():
         raise RuntimeError('La base tiene referencias inválidas; se canceló la migración.')
@@ -62,8 +62,12 @@ def migrate(db, path):
         finally:
             target.close()
             source.close()
+    if version == 3:
+        migrate_uruk(db)
+        return backup_path
     if version == 2:
         migrate_authorship(db)
+        migrate_uruk(db)
         return backup_path
 
     db.execute("ALTER TABLE boards ADD COLUMN kind TEXT NOT NULL DEFAULT 'multiple' CHECK(kind IN ('simple','multiple'))")
@@ -93,6 +97,7 @@ def migrate(db, path):
 
     db.execute('INSERT INTO schema_migrations VALUES (?,?)', (2, datetime.now(timezone.utc).isoformat()))
     migrate_authorship(db)
+    migrate_uruk(db)
     return backup_path
 
 
@@ -105,3 +110,18 @@ def migrate_authorship(db):
     if db.execute('PRAGMA foreign_key_check').fetchone():
         raise RuntimeError('La migración produjo referencias inválidas.')
     db.execute('INSERT INTO schema_migrations VALUES (?,?)', (3, datetime.now(timezone.utc).isoformat()))
+
+
+def migrate_uruk(db):
+    # No legacy authors or memberships are fabricated. Room invitation codes remain valid.
+    from backend.identity import migrate_identity
+    from backend.calendar_lists import migrate_calendar
+    migrate_identity(db)
+    for table, column in [('items','created_by_id'), ('items','completed_by_id'),
+                          ('item_history','actor_id'), ('scheduled_events','created_by_id'),
+                          ('scheduled_completions','completed_by_id'), ('scheduled_history','actor_id')]:
+        db.execute(f'ALTER TABLE {table} ADD COLUMN {column} INTEGER REFERENCES users(id)')
+    migrate_calendar(db)
+    if db.execute('PRAGMA foreign_key_check').fetchone():
+        raise RuntimeError('La migración de Uruk produjo referencias inválidas.')
+    db.execute('INSERT INTO schema_migrations VALUES (?,?)', (4, datetime.now(timezone.utc).isoformat()))

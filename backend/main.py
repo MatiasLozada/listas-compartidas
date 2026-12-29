@@ -1,16 +1,21 @@
 import os
 import secrets
+import time
+from collections import deque
+from threading import Lock
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, Header, Query
+from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from backend.store import DomainError, Store
+from backend.identity import Identity, SESSION_TTL_SECONDS
+from backend.calendar_lists import CalendarLists
 
 
 class NameInput(BaseModel):
@@ -52,9 +57,39 @@ class CompletionInput(ActorInput):
     completed: StrictBool
 
 
-def create_app(db_path=None):
+class LoginInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    username: str = Field(min_length=3, max_length=32)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class RegisterInput(LoginInput):
+    display_name: str = Field(min_length=1, max_length=80)
+
+
+class CalendarEventInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra='forbid')
+    title: str = Field(min_length=1, max_length=200)
+    start_date: date
+    end_date: date | None = None
+    recurrence: Literal['once', 'daily', 'weekly'] = 'once'
+    weekdays: list[int] = Field(default_factory=list, max_length=7)
+
+
+class CalendarResponseInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    status: Literal['pending', 'accepted', 'rejected']
+
+
+def create_app(db_path=None, *, require_auth=True, secure_cookie=False):
     store = Store(db_path or os.environ.get('LISTAS_DB') or Path(__file__).parent / 'data' / 'listas.sqlite3')
-    app = FastAPI(title='Listas compartidas', version='1.2.0', description='API local. Código de sala mediante X-Room-Code.')
+    identity = Identity(store)
+    calendar = CalendarLists(store)
+    cookie_name = 'uruk_session'
+    signup_attempts = deque()
+    signup_lock = Lock()
+    app = FastAPI(title='Uruk · Listas compartidas', version='2.0.0', description='API de salas con cuenta, código de invitación y calendario.')
+    # Legacy mode is used only by isolated regression tests; the real app always requires a session.
     app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173', 'http://127.0.0.1:5173'],
                        allow_methods=['GET', 'POST', 'PUT'], allow_headers=['Content-Type', 'X-Room-Code'])
 
@@ -62,10 +97,74 @@ def create_app(db_path=None):
     async def domain_error(request, exc):
         return JSONResponse(status_code=exc.status, content={'detail': str(exc)})
 
-    def room(x_room_code: Annotated[str | None, Header()] = None):
+    def account(request: Request):
+        if not require_auth:
+            return None
+        return identity.authenticate(request.cookies.get(cookie_name))
+
+    Account = Annotated[dict | None, Depends(account)]
+
+    def room(user: Account, x_room_code: Annotated[str | None, Header()] = None):
         if not x_room_code:
             raise DomainError('Falta el código de sala.', 401)
-        return store.room(x_room_code)
+        current = store.room(x_room_code)
+        if user:
+            identity.require_membership(user['id'], current['id'])
+            current['__account'] = user
+        return current
+
+    def actor_label(current, legacy=None):
+        user = current.get('__account')
+        return f"{user['display_name']} (@{user['username']})" if user else legacy
+
+    def actor_id(current):
+        return current.get('__account', {}).get('id')
+
+    def calendar_actor(current):
+        actor = current.get('__account')
+        if not actor:
+            raise DomainError('Iniciá sesión para usar listas calendarizadas.', 401)
+        return actor
+
+    def set_session(response, result):
+        response.set_cookie(cookie_name, result['token'], max_age=SESSION_TTL_SECONDS,
+                            httponly=True, secure=secure_cookie, samesite='strict', path='/api/v1')
+        return result['user']
+
+    @app.post('/api/v1/auth/register', status_code=201)
+    def register(body: RegisterInput, response: Response):
+        with signup_lock:
+            now = time.monotonic()
+            while signup_attempts and now - signup_attempts[0] > 300:
+                signup_attempts.popleft()
+            if len(signup_attempts) >= 20:
+                raise DomainError('Demasiados registros. Esperá unos minutos.', 429)
+            signup_attempts.append(now)
+        return set_session(response, identity.register(body.username, body.password, body.display_name))
+
+    @app.post('/api/v1/auth/login')
+    def login(body: LoginInput, response: Response, request: Request):
+        return set_session(response, identity.login(body.username, body.password, client_id=request.client.host if request.client else None))
+
+    @app.get('/api/v1/auth/me')
+    def me(user: Account):
+        if not user:
+            raise DomainError('Iniciá sesión.', 401)
+        return user
+
+    @app.post('/api/v1/auth/logout')
+    def logout(request: Request, response: Response):
+        token = request.cookies.get(cookie_name)
+        if token:
+            identity.logout(token)
+        response.delete_cookie(cookie_name, path='/api/v1', secure=secure_cookie, httponly=True, samesite='strict')
+        return {'ok': True}
+
+    @app.get('/api/v1/auth/rooms')
+    def my_rooms(user: Account):
+        if not user:
+            raise DomainError('Iniciá sesión.', 401)
+        return identity.memberships(user['id'])
 
     Room = Annotated[dict, Depends(room)]
 
@@ -78,19 +177,25 @@ def create_app(db_path=None):
         return {'requires_create_key': bool(os.environ.get('LISTAS_CREATE_KEY'))}
 
     @app.post('/api/v1/rooms', status_code=201)
-    def create_room(body: RoomInput):
+    def create_room(body: RoomInput, user: Account):
         key = os.environ.get('LISTAS_CREATE_KEY')
         if key and not secrets.compare_digest(key.encode('utf-8'), (body.create_key or '').encode('utf-8')):
             raise DomainError('La clave para crear salas no es válida.', 403)
-        return store.create_room(body.name)
+        created = store.create_room(body.name)
+        if user:
+            identity.join_room(user['id'], created['id'])
+        return created
 
     @app.post('/api/v1/rooms/join')
-    def join(body: JoinInput):
-        return store.room(body.code)
+    def join(body: JoinInput, user: Account):
+        joined = store.room(body.code)
+        if user:
+            identity.join_room(user['id'], joined['id'])
+        return joined
 
     @app.get('/api/v1/room')
     def current_room(current: Room):
-        return current
+        return {k: v for k, v in current.items() if k != '__account'}
 
     @app.get('/api/v1/boards')
     def boards(current: Room):
@@ -114,11 +219,11 @@ def create_app(db_path=None):
 
     @app.post('/api/v1/lists/{list_id}/tasks', status_code=201)
     def create_task(list_id: int, body: TaskInput, current: Room):
-        return store.create_task(current['id'], list_id, body.title, body.recurrence, body.start_date, actor=body.actor)
+        return store.create_task(current['id'], list_id, body.title, body.recurrence, body.start_date, actor=actor_label(current, body.actor), actor_id=actor_id(current))
 
     @app.put('/api/v1/tasks/{task_id}/occurrences/{day}')
     def complete(task_id: int, day: date, body: CompletionInput, current: Room):
-        return store.complete(current['id'], task_id, day, body.completed, actor=body.actor)
+        return store.complete(current['id'], task_id, day, body.completed, actor=actor_label(current, body.actor), actor_id=actor_id(current))
 
     @app.get('/api/v1/tasks/{task_id}/history')
     def history(task_id: int, current: Room):
@@ -131,11 +236,11 @@ def create_app(db_path=None):
 
     @app.post('/api/v1/lists/{list_id}/items', status_code=201)
     def create_item(list_id: int, body: ItemInput, current: Room):
-        return store.create_item(current['id'], list_id, body.title, actor=body.actor)
+        return store.create_item(current['id'], list_id, body.title, actor=actor_label(current, body.actor), actor_id=actor_id(current))
 
     @app.put('/api/v1/items/{item_id}/completion')
     def complete_item(item_id: int, body: CompletionInput, current: Room):
-        return store.complete_item(current['id'], item_id, body.completed, actor=body.actor)
+        return store.complete_item(current['id'], item_id, body.completed, actor=actor_label(current, body.actor), actor_id=actor_id(current))
 
     @app.get('/api/v1/items/{item_id}/history')
     def item_history(item_id: int, current: Room):
@@ -147,15 +252,43 @@ def create_app(db_path=None):
 
     @app.post('/api/v1/events', status_code=201)
     def create_event(body: TaskInput, current: Room):
-        return store.create_event(current['id'], body.title, body.recurrence, body.start_date, actor=body.actor)
+        return store.create_event(current['id'], body.title, body.recurrence, body.start_date, actor=actor_label(current, body.actor), actor_id=actor_id(current))
 
     @app.put('/api/v1/events/{event_id}/occurrences/{day}')
     def complete_event(event_id: int, day: date, body: CompletionInput, current: Room):
-        return store.complete(current['id'], event_id, day, body.completed, actor=body.actor)
+        return store.complete(current['id'], event_id, day, body.completed, actor=actor_label(current, body.actor), actor_id=actor_id(current))
 
     @app.get('/api/v1/events/{event_id}/history')
     def event_history(event_id: int, current: Room):
         return store.history(current['id'], event_id)
+
+    @app.get('/api/v1/calendar-lists')
+    def calendar_lists(current: Room):
+        calendar_actor(current)
+        return calendar.list(current['id'])
+
+    @app.post('/api/v1/calendar-lists', status_code=201)
+    def calendar_create_list(body: NameInput, current: Room):
+        return calendar.create_list(current['id'], body.name, calendar_actor(current))
+
+    @app.post('/api/v1/calendar-lists/{list_id}/events', status_code=201)
+    def calendar_create_event(list_id: int, body: CalendarEventInput, current: Room):
+        return calendar.create_event(current['id'], list_id, body.title, body.start_date,
+                                     body.end_date, body.recurrence, body.weekdays, calendar_actor(current))
+
+    @app.get('/api/v1/calendar-lists/{list_id}/month')
+    def calendar_month(list_id: int, current: Room, year: int = Query(ge=1, le=9999), month: int = Query(ge=1, le=12)):
+        calendar_actor(current)
+        return calendar.month(current['id'], list_id, year, month)
+
+    @app.put('/api/v1/calendar-events/{event_id}/occurrences/{day}')
+    def calendar_response(event_id: int, day: date, body: CalendarResponseInput, current: Room):
+        return calendar.set_response(current['id'], event_id, day, body.status, calendar_actor(current))
+
+    @app.get('/api/v1/calendar-events/{event_id}/occurrences/{day}/history')
+    def calendar_history(event_id: int, day: date, current: Room):
+        calendar_actor(current)
+        return calendar.history(current['id'], event_id, day)
 
     # Compiled UI and API share one HTTPS origin when deployed. Never serve the database.
     frontend = os.environ.get('LISTAS_FRONTEND_DIR')

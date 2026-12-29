@@ -5,6 +5,8 @@
 !backend/store.py
 !backend/migrations.py
 !backend/deploy.py
+!backend/identity.py
+!backend/calendar_lists.py
 !backend/requirements.txt
 !frontend/
 !frontend/package.json

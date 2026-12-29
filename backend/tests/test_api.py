@@ -25,7 +25,7 @@ class APITest(unittest.TestCase):
         cls.sock = socket.socket()
         cls.sock.bind(('127.0.0.1', 0))
         cls.base = 'http://127.0.0.1:' + str(cls.sock.getsockname()[1]) + '/api/v1'
-        cls.server = uvicorn.Server(uvicorn.Config(create_app(cls.db), log_level='error', lifespan='off'))
+        cls.server = uvicorn.Server(uvicorn.Config(create_app(cls.db, require_auth=False), log_level='error', lifespan='off'))
         cls.thread = threading.Thread(target=cls.server.run, kwargs={'sockets': [cls.sock]}, daemon=True)
         cls.thread.start()
         for _ in range(100):

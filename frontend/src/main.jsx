@@ -9,7 +9,7 @@ const today = () => {
 };
 const stamp = value => new Date(value).toLocaleString('es-AR');
 const dayLabel = value => new Date(value + 'T12:00:00').toLocaleDateString('es-AR');
-const authorLabel = value => value || 'Persona desconocida';
+const authorLabel = (value, id) => value ? (id ? value : value + ' (nombre anterior, sin cuenta verificada)') : 'Persona desconocida';
 const frequencies = { once: 'Puntual', daily: 'Cada día', weekly: 'Cada semana' };
 
 function NameForm({ label, onSave, busy }) {
@@ -40,7 +40,7 @@ function History({ task, kind, code, revision }) {
     {!events && !error && <p>Cargando historial…</p>}
     {events?.length === 0 && <p>Todavía no hay marcas.</p>}
     {events?.length > 0 && <ol>{events.map((e, i) => <li key={i}>
-      {e.completed ? 'Marcada' : 'Desmarcada'} el {stamp(e.changed_at)} por {authorLabel(e.actor)}
+      {e.completed ? 'Marcada' : 'Desmarcada'} el {stamp(e.changed_at)} por {authorLabel(e.actor,e.actor_id)}
       <span>{e.occurrence_date ? <>Ocurrencia: {dayLabel(e.occurrence_date)}</> : null}</span>
     </li>)}</ol>}
   </div>;
@@ -79,7 +79,7 @@ function Status({ loading, error }) {
   return <>{loading && <p role="status">Cargando…</p>}{error && <p className="error" role="alert">{error}</p>}</>;
 }
 
-function ListView({ list, code, actor, revision, busy, action, refresh }) {
+function ListView({ list, code, revision, busy, action, refresh }) {
   const { data: items, loading, error } = useRemote('/lists/' + list.id + '/items', code, revision);
   const [tab, setTab] = useState('pending');
   const [title, setTitle] = useState('');
@@ -112,16 +112,16 @@ function ListView({ list, code, actor, revision, busy, action, refresh }) {
       {!loading && !error && !visible.length && <p className="empty-small">{tab === 'done' ? 'Todavía no hay elementos hechos.' : 'No hay pendientes. Podés anotar algo abajo.'}</p>}
       <div className="tasks">{visible.map(item => <article className={'task ' + (item.completed ? 'done' : '')} key={item.id}>
         <label className="task-check"><input type="checkbox" checked={item.completed} disabled={blocked}
-          onChange={e => { const completed = e.target.checked; action(() => api('/items/' + item.id + '/completion', { code, method: 'PUT', body: { completed, actor } })); }}/><span>{item.title}</span></label>
-        <p className="muted">Anotado por {authorLabel(item.created_by)}</p>
-        {item.completed_at && <p className="muted">Realizado el {stamp(item.completed_at)} por {authorLabel(item.completed_by)}</p>}
+          onChange={e => { const completed = e.target.checked; action(() => api('/items/' + item.id + '/completion', { code, method: 'PUT', body: { completed } })); }}/><span>{item.title}</span></label>
+        <p className="muted">Anotado por {authorLabel(item.created_by,item.created_by_id)}</p>
+        {item.completed_at && <p className="muted">Realizado el {stamp(item.completed_at)} por {authorLabel(item.completed_by,item.completed_by_id)}</p>}
         <button className="text-button" aria-expanded={history?.id === item.id} onClick={() => setHistory(history?.id === item.id ? null : item)}>Ver historial</button>
       </article>)}</div>
     </div>
     {history && <><button className="text-button" onClick={() => setHistory(null)}>Cerrar historial</button><History task={history} kind="items" code={code} revision={revision}/></>}
     <form className="item-form task-form" onSubmit={async e => {
       e.preventDefault();
-      if (await action(() => api('/lists/' + list.id + '/items', { code, method: 'POST', body: { title: title.trim(), actor } }))) {
+      if (await action(() => api('/lists/' + list.id + '/items', { code, method: 'POST', body: { title: title.trim() } }))) {
         setTitle(''); setTab('pending');
       }
     }}>
@@ -132,7 +132,7 @@ function ListView({ list, code, actor, revision, busy, action, refresh }) {
   </section>;
 }
 
-function EventsView({ code, actor, revision, busy, action, refresh }) {
+function EventsView({ code, revision, busy, action, refresh }) {
   const [day, setDay] = useState(today);
   const [title, setTitle] = useState('');
   const [recurrence, setRecurrence] = useState('once');
@@ -150,29 +150,137 @@ function EventsView({ code, actor, revision, busy, action, refresh }) {
     {!loading && !error && !occurrences.length && <p className="empty-small">No hay eventos para esta fecha.</p>}
     <div className="tasks">{occurrences.map(o => <article className={'task ' + (o.completed ? 'done' : '')} key={o.task.id + o.date}>
       <label className="task-check"><input type="checkbox" checked={o.completed} disabled={blocked}
-        onChange={e => { const completed = e.target.checked; action(() => api('/events/' + o.task.id + '/occurrences/' + o.date, { code, method: 'PUT', body: { completed, actor } })); }}/><span>{o.task.title}</span></label>
+        onChange={e => { const completed = e.target.checked; action(() => api('/events/' + o.task.id + '/occurrences/' + o.date, { code, method: 'PUT', body: { completed } })); }}/><span>{o.task.title}</span></label>
       <div className="task-meta"><span className="tag">{frequencies[o.task.recurrence]}</span><span>{dayLabel(o.date)}</span></div>
       {o.task.source_list_name && <p className="muted">Origen: {o.task.source_board_name} / {o.task.source_list_name}</p>}
-      <p className="muted">Creado por {authorLabel(o.task.created_by)}</p>
-      <p className="muted">{o.completed_at ? 'Realizado el ' + stamp(o.completed_at) + ' por ' + authorLabel(o.completed_by) : 'Pendiente'}</p>
+      <p className="muted">Creado por {authorLabel(o.task.created_by,o.task.created_by_id)}</p>
+      <p className="muted">{o.completed_at ? 'Realizado el ' + stamp(o.completed_at) + ' por ' + authorLabel(o.completed_by,o.completed_by_id) : 'Pendiente'}</p>
       <button className="text-button" aria-expanded={history?.id === o.task.id} onClick={() => setHistory(history?.id === o.task.id ? null : o.task)}>Ver historial</button>
     </article>)}</div>
     {events.filter(t => !t.occurrences.length).map(t => <div className="inactive-task" key={t.id}>
       <span>{t.title} · {frequencies[t.recurrence]} · desde {dayLabel(t.start_date)}. Sin ocurrencia en esta fecha.</span>
-      <span>Creado por {authorLabel(t.created_by)}</span>
+      <span>Creado por {authorLabel(t.created_by,t.created_by_id)}</span>
       {t.source_list_name && <span>Origen: {t.source_board_name} / {t.source_list_name}</span>}
       <button className="text-button" onClick={() => setHistory(t)}>Ver historial</button>
     </div>)}
     {history && <><button className="text-button" onClick={() => setHistory(null)}>Cerrar historial</button><History task={history} kind="events" code={code} revision={revision}/></>}
     <form className="event-form task-form" onSubmit={async e => {
       e.preventDefault();
-      if (await action(() => api('/events', { code, method: 'POST', body: { title: title.trim(), recurrence, start_date: startDate, actor } }))) setTitle('');
+      if (await action(() => api('/events', { code, method: 'POST', body: { title: title.trim(), recurrence, start_date: startDate } }))) setTitle('');
     }}>
       <h3>Agregar evento</h3><label>¿Qué hay que hacer?<input required maxLength={200} disabled={busy} value={title} onChange={e => setTitle(e.target.value)} placeholder="Por ejemplo, regar las plantas"/></label>
       <div className="form-row"><label>Frecuencia<select value={recurrence} disabled={busy} onChange={e => setRecurrence(e.target.value)}>{Object.entries(frequencies).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
         <label>{recurrence === 'once' ? 'Fecha del evento' : 'Primera ocurrencia'}<input required type="date" disabled={busy} value={startDate} onChange={e => setStartDate(e.target.value)}/></label></div>
       <button disabled={blocked || !title.trim()}>Agregar evento</button>
     </form>
+  </section>;
+}
+
+
+const weekdayLabels = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+const responseLabels = { pending: 'Pendiente', accepted: 'Aceptado', rejected: 'Rechazado' };
+const monthLabel = (year, month) => new Intl.DateTimeFormat('es-AR', { month: 'long', year: 'numeric' }).format(new Date(year, month - 1, 15));
+const dateWeekday = value => new Intl.DateTimeFormat('es-AR', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(value + 'T12:00:00'));
+
+function CalendarHistory({ occurrence, title, code, revision }) {
+  const { data, loading, error } = useRemote('/calendar-events/' + occurrence.event_id + '/occurrences/' + occurrence.date + '/history', code, revision);
+  return <div className="history" aria-live="polite"><strong>Historial · {title} · {dayLabel(occurrence.date)}</strong>
+    <Status loading={loading} error={error}/>
+    {!loading && !error && !data.length && <p>Sin cambios registrados.</p>}
+    {!!data.length && <ol>{data.map((h, i) => <li key={i}>{responseLabels[h.status]} el {stamp(h.changed_at)} por {authorLabel(h.actor,h.actor_id)}</li>)}</ol>}
+  </div>;
+}
+
+function CalendarView({ code, revision, busy, action, refresh }) {
+  const lists = useRemote('/calendar-lists', code, revision);
+  const [selected, setSelected] = useState(null);
+  const [period, setPeriod] = useState(today().slice(0, 7));
+  const [tab, setTab] = useState('pending');
+  const [filter, setFilter] = useState('all');
+  const [history, setHistory] = useState(null);
+  const [title, setTitle] = useState('');
+  const [recurrence, setRecurrence] = useState('once');
+  const [startDate, setStartDate] = useState(today);
+  const [endDate, setEndDate] = useState('');
+  const [weekdays, setWeekdays] = useState([]);
+  const [year, month] = period.split('-').map(Number);
+  const current = lists.data.find(l => l.id === selected);
+  useEffect(() => { if (selected === null && lists.data.length) setSelected(lists.data[0].id); }, [lists.data, selected]);
+  const schedule = useRemote(selected ? '/calendar-lists/' + selected + '/month?year=' + year + '&month=' + month : '', code, revision);
+  const counts = schedule.data?.counts || { planned: 0, pending: 0, accepted: 0, rejected: 0 };
+  const occurrences = schedule.data?.occurrences || [];
+  const visible = occurrences.filter(o => tab === 'pending' ? o.status === 'pending' : o.status !== 'pending' && (filter === 'all' || o.status === filter));
+  const events = schedule.data?.events || [];
+  const blocked = busy || schedule.loading;
+  function shift(offset) {
+    const d = new Date(year, month - 1 + offset, 15);
+    setPeriod(d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')); setHistory(null);
+  }
+  function choose(id) {
+    setSelected(id); setHistory(null); setTab('pending');
+  }
+  async function respond(o, status) {
+    await action(() => api('/calendar-events/' + o.event_id + '/occurrences/' + o.date, { code, method: 'PUT', body: { status } }));
+  }
+  const eventFor = id => events.find(e => e.id === id);
+  return <section className="panel main-panel calendar-view" aria-busy={lists.loading || schedule.loading}>
+    <div className="section-header"><div><p className="eyebrow">PLANIFICACIÓN Y SEGUIMIENTO</p><h2>Listas calendarizadas</h2></div><button className="secondary" disabled={busy || lists.loading} onClick={refresh}>Actualizar</button></div>
+    <p className="muted">Programá una sola actividad con varios días de la semana. Las decisiones se registran por fecha y por persona.</p>
+    <Status loading={lists.loading} error={lists.error}/>
+    {!lists.loading && !!lists.data.length && <label>Elegí una lista calendarizada<select value={selected ?? ''} onChange={e => choose(e.target.value ? Number(e.target.value) : null)}><option value="">Seleccionar lista</option>{lists.data.map(l => <option value={l.id} key={l.id}>{l.name}</option>)}</select></label>}
+    <details className="calendar-add-list" open={!lists.data.length && !lists.loading ? true : undefined}><summary>Crear lista calendarizada</summary>
+      <NameForm label="Nombre de la lista calendarizada" busy={busy || lists.loading} onSave={name => action(async () => {
+        const created = await api('/calendar-lists', { code, method: 'POST', body: { name } }); choose(created.id);
+      })}/>
+    </details>
+    {selected && <div className="calendar-content">
+      <div className="calendar-month-nav" aria-label="Mes de las ocurrencias"><button className="secondary" aria-label="Mes anterior" disabled={busy} onClick={() => shift(-1)}>‹</button><strong>{monthLabel(year, month)}</strong><button className="secondary" aria-label="Mes siguiente" disabled={busy} onClick={() => shift(1)}>›</button></div>
+      <h3>{current?.name || 'Tu lista'}</h3>
+      <Status loading={schedule.loading} error={schedule.error}/>
+      {!schedule.loading && !schedule.error && <div className="calendar-summary" aria-label="Resumen del mes">
+        <div><strong>{counts.planned}</strong><span>Planificados</span></div>
+        <div className="accepted"><strong>{counts.accepted}</strong><span>Aceptados</span></div>
+        <div className="rejected"><strong>{counts.rejected}</strong><span>Rechazados</span></div>
+        <div><strong>{counts.pending}</strong><span>Pendientes</span></div>
+      </div>}
+      <div className="list-tabs" role="tablist" aria-label="Estado del calendario">
+        <button role="tab" aria-selected={tab === 'pending'} onClick={() => {setTab('pending');setHistory(null);}}>Pendientes</button>
+        <button role="tab" aria-selected={tab === 'done'} onClick={() => {setTab('done');setHistory(null);}}>Hechos</button>
+      </div>
+      {tab === 'done' && <label>Mostrar<select value={filter} onChange={e => setFilter(e.target.value)}><option value="all">Aceptados y rechazados</option><option value="accepted">Solo aceptados</option><option value="rejected">Solo rechazados</option></select></label>}
+      {!schedule.loading && !schedule.error && !visible.length && <p className="empty-small">No hay ocurrencias en este estado para el mes seleccionado.</p>}
+      <div className="tasks">{visible.map(o => {
+        const event = eventFor(o.event_id);
+        return <article className={'task calendar-occurrence ' + (o.status === 'accepted' ? 'done' : '')} key={o.event_id + ':' + o.date}>
+          <div className="calendar-occurrence-heading"><div><strong>{event?.title || o.title}</strong><p className="muted">{dateWeekday(o.date)}</p></div><span className={'status-chip '+o.status}>{responseLabels[o.status]}</span></div>
+          {event?.created_by && <p className="muted">Planificado por {authorLabel(event.created_by,event.created_by_id)}</p>}
+          {o.changed_by && <p className="muted">Último cambio: {authorLabel(o.changed_by,o.changed_by_id)}{o.changed_at ? ' · '+stamp(o.changed_at) : ''}</p>}
+          <div className="calendar-actions">
+            <button disabled={blocked || o.status === 'accepted'} onClick={() => respond(o,'accepted')}>Aceptar</button>
+            <button className="secondary reject-button" disabled={blocked || o.status === 'rejected'} onClick={() => respond(o,'rejected')}>Rechazar</button>
+            {o.status !== 'pending' && <button className="text-button" disabled={blocked} onClick={() => respond(o,'pending')}>Volver a pendiente</button>}
+          </div>
+          <button className="text-button" aria-expanded={history?.event_id === o.event_id && history?.date === o.date}
+            onClick={() => setHistory(history?.event_id === o.event_id && history?.date === o.date ? null : o)}>Ver historial</button>
+          {history?.event_id === o.event_id && history?.date === o.date && <CalendarHistory occurrence={o} title={event?.title || o.title} code={code} revision={revision}/>}
+        </article>;
+      })}</div>
+      <details className="calendar-add-event" open={!events.length && !schedule.loading ? true : undefined}><summary>Programar evento</summary>
+        <form className="calendar-form task-form" onSubmit={async e => {
+          e.preventDefault();
+          if (await action(() => api('/calendar-lists/' + selected + '/events', { code, method: 'POST', body: { title: title.trim(), start_date: startDate, end_date: recurrence === 'once' || !endDate ? null : endDate, recurrence, weekdays: recurrence === 'weekly' ? weekdays : [] } }))) {
+            setTitle(''); setPeriod(startDate.slice(0,7)); setTab('pending'); setHistory(null);
+          }
+        }}>
+          <label>Actividad<input required maxLength={200} value={title} disabled={busy} onChange={e => setTitle(e.target.value)} placeholder="Ej. Kinesiología"/></label>
+          <label>Frecuencia<select value={recurrence} onChange={e => setRecurrence(e.target.value)} disabled={busy}><option value="once">Una vez</option><option value="daily">Todos los días</option><option value="weekly">Días de la semana</option></select></label>
+          {recurrence === 'weekly' && <fieldset><legend>Días de la semana</legend><div className="calendar-weekdays">{weekdayLabels.map((label, i) => <label key={i} className="weekday-option"><input type="checkbox" checked={weekdays.includes(i)} disabled={busy} onChange={e => setWeekdays(old => e.target.checked ? [...old,i].sort((a,b)=>a-b) : old.filter(v=>v!==i))}/>{label}</label>)}</div></fieldset>}
+          <div className="form-row"><label>Desde<input type="date" required value={startDate} disabled={busy} onChange={e => setStartDate(e.target.value)}/></label>
+            {recurrence !== 'once' && <label>Hasta (opcional)<input type="date" min={startDate} value={endDate} disabled={busy} onChange={e => setEndDate(e.target.value)}/></label>}</div>
+          <button disabled={blocked || !title.trim() || !startDate || (recurrence === 'weekly' && !weekdays.length) || (recurrence !== 'once' && endDate && endDate < startDate)}>Guardar evento</button>
+        </form>
+      </details>
+    </div>}
   </section>;
 }
 
@@ -201,22 +309,23 @@ function Workspace({ room, actor, leave }) {
     catch (e) { setError(e.message); return false; }
     finally { setBusy(false); }
   }
-  const props = { code: room.code, actor, revision, busy, action, refresh };
+  const props = { code: room.code, revision, busy, action, refresh };
   return <>
-    <header className="room-header"><div><p className="eyebrow">TU ESPACIO COMPARTIDO</p><h1>{room.name}</h1><p className="muted">Estás usando esta sala como <strong>{actor}</strong>.</p></div><button className="secondary" disabled={busy} onClick={leave}>Salir de la sala</button></header>
+    <header className="room-header"><div><p className="eyebrow">TU ESPACIO COMPARTIDO</p><h1>{room.name}</h1><p className="muted">Estás usando esta sala como <strong>{actor}</strong>.</p></div><button className="secondary" disabled={busy} onClick={leave}>Volver a mis salas</button></header>
     <section className="invite"><div><strong>Invitá con este código</strong><p>Compartilo para entrar a esta misma sala.</p></div><div className="invite-actions"><code aria-label="Código de invitación">{room.code}</code><button className="secondary" onClick={copyInvitation}>{copied ? 'Copiado' : 'Copiar código'}</button></div></section>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="workspace">
       <aside className="panel">
+        <button className={'nav-item calendar-nav ' + (section === 'calendar' ? 'selected' : '')} disabled={busy} aria-pressed={section === 'calendar'} onClick={() => { setSection('calendar'); setError(''); }}>Listas calendarizadas</button>
         <button className={'nav-item events-nav ' + (section === 'events' ? 'selected' : '')} disabled={busy} aria-pressed={section === 'events'} onClick={() => { setSection('events'); setError(''); }}>Eventos</button>
-        <hr/><h2>Tableros</h2>
+        <hr/><h2><button className={'nav-item boards-nav ' + (section === 'lists' ? 'selected' : '')} aria-pressed={section === 'lists'} disabled={busy} onClick={() => {setSection('lists');setError('');}}>Tableros</button></h2>
         <Status loading={boards.loading} error={boards.error}/>
         <nav aria-label="Tableros">{boards.data.map(b => <button key={b.id} disabled={busy} className={'nav-item ' + (board?.id === b.id && section === 'lists' ? 'selected' : '')}
           aria-pressed={board?.id === b.id && section === 'lists'} onClick={() => selectBoard(b)}>{b.name}<small>{b.kind === 'simple' ? 'Una lista' : 'Varias listas'}</small></button>)}</nav>
-        {!boards.loading && !boards.error && !boards.data.length && <p className="muted">Creá tu primer tablero.</p>}
-        <BoardForm busy={busy || boards.loading} onSave={body => action(async () => {
+        {section === 'lists' && !boards.loading && !boards.error && !boards.data.length && <p className="muted">Creá tu primer tablero.</p>}
+        {section === 'lists' && <BoardForm busy={busy || boards.loading} onSave={body => action(async () => {
           const b = await api('/boards', { code: room.code, method: 'POST', body }); selectBoard(b);
-        })}/>
+        })}/>}
         {section === 'lists' && board?.kind === 'multiple' && <>
           <hr/><h2>Listas</h2><Status loading={lists.loading} error={lists.error}/>
           <nav aria-label="Listas">{lists.data.map(l => <button key={l.id} disabled={busy} className={'nav-item ' + (list?.id === l.id ? 'selected' : '')} aria-pressed={list?.id === l.id} onClick={() => { setList(l); setError(''); }}>{l.name}</button>)}</nav>
@@ -225,46 +334,92 @@ function Workspace({ room, actor, leave }) {
           })}/>
         </>}
       </aside>
-      {section === 'events' ? <EventsView {...props}/> : list ? <ListView key={list.id} list={list} {...props}/> :
+      {section === 'calendar' ? <CalendarView {...props}/> : section === 'events' ? <EventsView {...props}/> : list ? <ListView key={list.id} list={list} {...props}/> :
         <section className="panel main-panel" aria-busy={boards.loading || lists.loading}>
           <div className="section-header"><h2>{board?.name || 'Un lugar para organizarse'}</h2><button className="secondary" disabled={busy || boards.loading || lists.loading} onClick={refresh}>Actualizar</button></div>
           <div className="empty"><span aria-hidden="true">✓</span><h3>Lo que hacemos en común</h3><p>{board ? 'Elegí o creá una lista para anotar elementos.' : 'Elegí o creá un tablero. Para fechas y rutinas, entrá en Eventos.'}</p></div>
         </section>}
     </div>
-    <p className="footnote">El código permite consultar y modificar la sala. Guardalo para volver a entrar. Usá Actualizar para ver los cambios de otra persona.</p>
+    <p className="footnote">Compartí el código solo con personas de confianza. Cada cuenta tiene un identificador único. Usá Actualizar para ver cambios de otra persona.</p>
   </>;
 }
 
+function AuthForm({ onAuth, busy }) {
+  const [register, setRegister] = useState(false);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  return <section className="panel auth-panel">
+    <h2>{register ? 'Creá tu cuenta' : 'Iniciá sesión'}</h2>
+    <p className="muted">Tu usuario es único, aunque otras personas tengan el mismo nombre.</p>
+    <form className="auth-form" onSubmit={async e => {
+      e.preventDefault();
+      if (await onAuth(register, { username: username.trim(), password, ...(register ? { display_name: displayName.trim() } : {}) })) setPassword('');
+    }}>
+      {register && <label>Nombre para mostrar<input id="auth-display" value={displayName} maxLength={80} required autoComplete="name" onChange={e=>setDisplayName(e.target.value)}/></label>}
+      <label>Usuario<input id="auth-username" required minLength={3} maxLength={32} value={username} autoComplete="username" autoCapitalize="none" spellCheck={false} onChange={e=>setUsername(e.target.value)}/></label>
+      {register && <p className="muted">3 a 32 caracteres: letras sin tildes, números, punto, guion o guion bajo.</p>}
+      <label>Contraseña<input id="auth-password" type="password" required minLength={register?10:1} maxLength={128} value={password} autoComplete={register?'new-password':'current-password'} onChange={e=>setPassword(e.target.value)}/></label>
+      {register && <p className="muted">Usá una contraseña de al menos 10 caracteres y guardala en tu gestor de contraseñas.</p>}
+      <button id="auth-submit" disabled={busy || !username.trim() || !password || (register && !displayName.trim())}>{register ? 'Crear cuenta' : 'Entrar'}</button>
+    </form>
+    <button className="text-button" type="button" disabled={busy} onClick={()=>{setRegister(!register);setPassword('');}}>{register?'Ya tengo cuenta':'Crear una cuenta'}</button>
+  </section>;
+}
+
 function App() {
+  const [user, setUser] = useState(null);
+  const [checking, setChecking] = useState(true);
   const [room, setRoom] = useState(null);
-  const [actor, setActor] = useState('');
+  const [rooms, setRooms] = useState([]);
   const [requiresKey, setRequiresKey] = useState(false);
   const [createKey, setCreateKey] = useState('');
-  useEffect(() => {
-    const controller = new AbortController();
-    api('/config', { signal: controller.signal }).then(c => setRequiresKey(c.requires_create_key)).catch(() => {});
-    return () => controller.abort();
-  }, []);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  async function loadRooms() {
+    try { setRooms(await api('/auth/rooms')); }
+    catch (e) { setError(e.message); }
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    api('/config', { signal: controller.signal }).then(c => setRequiresKey(c.requires_create_key)).catch(() => {});
+    api('/auth/me', { signal: controller.signal }).then(u => setUser(u)).catch(e => { if (e.name !== 'AbortError' && e.status !== 401) setError(e.message); }).finally(() => { if (!controller.signal.aborted) setChecking(false); });
+    return () => controller.abort();
+  }, []);
+  useEffect(() => { if (user) loadRooms(); }, [user, room?.id]);
+  async function authenticate(register, body) {
+    setBusy(true); setError('');
+    try { setUser(await api('/auth/' + (register?'register':'login'), { method: 'POST', body })); return true; }
+    catch (e) { setError(e.message); return false; }
+    finally { setBusy(false); }
+  }
   async function enter(path, body) {
-    if (!actor.trim()) { setError('Ingresá tu nombre para identificar tus cambios.'); return false; }
     setBusy(true); setError('');
     try { setRoom(await api(path, { method: 'POST', body })); setCreateKey(''); return true; }
     catch (e) { setError(e.message); return false; }
     finally { setBusy(false); }
   }
+  async function logout() {
+    setBusy(true); setError('');
+    try { await api('/auth/logout', {method:'POST'}); setUser(null); setRoom(null); setRooms([]); setCode(''); setCreateKey(''); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  const label = user ? user.display_name + ' (@' + user.username + ')' : '';
   return <div className="shell">
-    <div className="brand"><span aria-hidden="true">✓</span> en común <small>LISTAS COMPARTIDAS</small></div>
-    {room ? <Workspace key={room.id} room={room} actor={actor.trim()} leave={() => { setRoom(null); setError(''); setCode(''); }}/> : <>
-      <header className="hero"><p className="eyebrow">MENOS MENSAJES. MÁS HECHO.</p><h1>Pequeñas tareas.<br/>Un espacio en común.</h1><p>Organizá proyectos, pendientes y rutinas con otra persona.<br/>Creá una sala, compartí el código y empiecen.</p></header>
+    <div className="brand"><span aria-hidden="true">✓</span> Uruk <small>EN COMÚN · LISTAS COMPARTIDAS</small></div>
+    {room && user ? <Workspace key={room.id} room={room} actor={label} leave={() => { setRoom(null); setError(''); setCode(''); }}/> : <>
+      <header className="hero"><p className="eyebrow">MENOS MENSAJES. MÁS HECHO.</p><h1>Pequeñas tareas.<br/>Un espacio En Común.</h1><p>Organizá proyectos, pendientes y rutinas con las personas que quieras.</p></header>
       {error && <div className="error" role="alert">{error}</div>}
-      <label className="actor-entry">Tu nombre<input id="actor-name" required maxLength={80} value={actor} disabled={busy} onChange={e => setActor(e.target.value)} autoComplete="given-name" placeholder="¿Cómo te llamás?"/></label>
-      <div className="entry-grid">
-        <section className="panel"><span className="step">01 / EMPEZAR</span><h2>Creá una sala</h2><p className="muted">Un lugar para los planes de todos los días.</p>{requiresKey && <label>Clave para crear salas<input type="password" maxLength={200} autoComplete="off" value={createKey} onChange={e => setCreateKey(e.target.value)}/></label>}<NameForm label="Nombre de la sala" busy={busy || !actor.trim() || (requiresKey && !createKey)} onSave={name => enter('/rooms', { name, ...(requiresKey ? { create_key: createKey } : {}) })}/></section>
-        <section className="panel"><span className="step">02 / SUMARSE</span><h2>¿Ya te invitaron?</h2><p className="muted">Ingresá el código que te compartieron.</p><form onSubmit={e => { e.preventDefault(); enter('/rooms/join', { code: code.trim() }); }}><label>Código de sala<input required maxLength={32} autoCapitalize="characters" autoComplete="off" spellCheck={false} value={code} onChange={e => setCode(e.target.value.toUpperCase())} placeholder="ABCDEFGHIJ"/></label><button disabled={busy || !code.trim() || !actor.trim()}>Entrar a la sala</button></form></section>
-      </div><p className="footnote">Sin cuentas: el nombre identifica tus cambios, pero no verifica tu identidad. Compartí el código solo con personas de confianza.</p>
+      {checking ? <p role="status">Cargando tu sesión…</p> : !user ? <AuthForm busy={busy} onAuth={authenticate}/> : <>
+        <div className="account-header"><p>Hola, <strong>{label}</strong></p><button className="secondary" disabled={busy} onClick={logout}>Cerrar sesión</button></div>
+        {!!rooms.length && <section className="panel my-rooms"><h2>Mis salas</h2><div className="room-grid">{rooms.map(r => <button className="nav-item" key={r.id} onClick={()=>{setRoom(r);setError('');}}>{r.name}<small>Abrir sala</small></button>)}</div></section>}
+        <div className="entry-grid">
+          <section className="panel"><span className="step">01 / EMPEZAR</span><h2>Creá una sala</h2><p className="muted">Un lugar para los planes de todos los días.</p>{requiresKey && <label>Clave para crear salas<input type="password" maxLength={200} autoComplete="off" value={createKey} onChange={e => setCreateKey(e.target.value)}/></label>}<NameForm label="Nombre de la sala" busy={busy || (requiresKey && !createKey)} onSave={name => enter('/rooms', { name, ...(requiresKey ? { create_key: createKey } : {}) })}/></section>
+          <section className="panel"><span className="step">02 / SUMARSE</span><h2>¿Ya te invitaron?</h2><p className="muted">Ingresá el código que te compartieron. Las salas anteriores siguen disponibles con sus códigos.</p><form onSubmit={e => { e.preventDefault(); enter('/rooms/join', { code: code.trim() }); }}><label>Código de sala<input required maxLength={32} autoCapitalize="characters" autoComplete="off" spellCheck={false} value={code} onChange={e => setCode(e.target.value.toUpperCase())} placeholder="ABCDEFGHIJ"/></label><button disabled={busy || !code.trim()}>Entrar a la sala</button></form></section>
+        </div><p className="footnote">Tu sesión identifica tus cambios. Compartí el código de las salas únicamente con personas de confianza. Conservá la contraseña: todavía no hay una recuperación automática.</p>
+      </>}
     </>}
   </div>;
 }

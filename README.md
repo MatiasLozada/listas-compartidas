@@ -1,24 +1,21 @@
-# En común · listas compartidas
+# Uruk · En Común
 
-Una aplicación web en español para organizar compras, pendientes y rutinas con familiares o amigos. React + Vite, Python + FastAPI y SQLite. Todos los participantes de una sala usan el mismo backend y sus datos persisten en una única base.
+Aplicación web en español para organizar compras, pendientes y rutinas con familiares y amigos. Inspirada en las antiguas tablillas de arcilla de Uruk. React + Vite, Python + FastAPI y SQLite. Diseño pensado primero para teléfonos; funciona también en escritorio.
 
-## Funciones actuales (1.2)
+## Funciones (2.0)
 
-- Crear una sala y compartir el código; entrar indicando tu nombre.
-- Tablero simple o tablero con múltiples listas. Los elementos ordinarios no necesitan fecha ni frecuencia.
-- Pendientes y Hechos, con quién anotó, quién completó y la hora de cada cambio.
-- Eventos separados: puntuales, diarios o semanales; estados independientes por ocurrencia.
-- Historial de marcado y desmarcado, con autor y timestamp. Los registros antiguos conservan sus fechas y muestran «Persona desconocida».
-- Actualizar para consultar cambios de otras personas; copiar el código de invitación.
-- Interfaz adaptable a móvil y API JSON versionada, reutilizable para una futura app Android.
+- Registro e inicio de sesión con un usuario único (sin distinguir mayúsculas) y nombre visible que puede repetirse. Contraseñas derivadas con PBKDF2-SHA256, sal individual, tokens de sesión aleatorios almacenados por hash; cookies HttpOnly/SameSite Strict y Secure en HTTPS. Límite de intentos de login y registro.
+- Crear salas con código de invitación, ingresar con la cuenta y recuperar las salas guardadas en **Mis salas**. Compartir el código solo con personas de confianza; todos los miembros pueden leer y modificar esa sala. En un servidor configurado con clave de creación, se requiere esa clave para crear, no para ingresar.
+- Tableros simples o con varias listas ordinarias: Pendientes, Hechos e historial por persona, con autor identificado por su usuario.
+- Eventos anteriores (puntuales, diarios, semanales) conservados en su sección, sin convertirlos automáticamente.
+- **Listas calendarizadas** independientes por sala: programar una actividad una sola vez, diariamente o en varios días de la semana; fechas inicial y final opcional para recurrentes. Marcar cada ocurrencia aceptada, rechazada o pendiente y consultar su historial.
+- Resumen mensual de planificados, aceptados, rechazados y pendientes; en Hechos, filtrar aceptados/rechazados. Si un evento se repite lunes y miércoles, basta una definición de la actividad. Un mismo cambio repetido es idempotente.
 
-Los nombres son declarados por los usuarios, no cuentas verificadas. Cualquiera con el código de sala puede leer y escribir en esa sala. En despliegue, la creación de nuevas salas exige una clave privada adicional. No guardes información sensible. No hay edición/eliminación, recuperación de códigos, revocación individual, sincronización offline ni Google Calendar todavía.
+Los nombres de las marcas de versiones anteriores se conservan, pero se indican como anteriores y no verificados. No se asignan retroactivamente a cuentas. La identidad local se conserva con un identificador numérico y un username inmutable. No se implementó recuperación de contraseña ni vinculación con Google todavía; conservar la contraseña. La futura integración puede añadir identidad externa, identificadores de eventos, horas y zonas horarias sin reemplazar las cuentas o recurrencias existentes.
 
 ## Desarrollo local
 
-Python 3.10+ (probado con 3.14) y Node.js 22 con npm.
-
-Desde la raíz:
+Python 3.10+ y Node.js 22 con npm. Desde la raíz:
 
     python -m pip install -r backend/requirements.txt
     python -m uvicorn backend.main:create_app --factory --host 127.0.0.1 --port 8000
@@ -29,38 +26,47 @@ En otra terminal:
     npm ci
     npm run dev
 
-Abrir http://127.0.0.1:5173. Vite reenvía /api al backend. Salud: http://127.0.0.1:8000/api/v1/health; OpenAPI: http://127.0.0.1:8000/docs.
+Abrir http://127.0.0.1:5173. Vite redirige /api a FastAPI. Salud: http://127.0.0.1:8000/api/v1/health; OpenAPI: http://127.0.0.1:8000/docs.
 
-Compilar con npm run build en frontend. npm run preview usa el mismo proxy local. LISTAS_DB permite seleccionar explícitamente otra base (por ejemplo, una base de pruebas). La base local predeterminada está en backend/data/listas.sqlite3; datos, copias de seguridad, cachés y dependencias no se versionan.
+Compilar con npm run build dentro de frontend. LISTAS_DB permite seleccionar otra base. La base predeterminada es backend/data/listas.sqlite3. Los datos, respaldos, credenciales, dependencias y resultados de pruebas no se versionan.
 
 ## Datos y migraciones
 
-La versión 2 creó tablas de listas sin fecha, separó los eventos y conservó las tablas históricas anteriores. La versión 3 añade únicamente created_by, completed_by y actor a las tablas correspondientes. Los datos sin autor quedan NULL; no se reasignan a nadie. Los cambios idempotentes no alteran el autor ni el timestamp original. Marcar y desmarcar se registra con transacciones SQLite. Para migrar una base v2 existente, detener todos los servidores anteriores y ejecutar:
+El esquema v4 agrega cuentas, sesiones, pertenencias de sala, IDs de autores y entidades calendarizadas de forma aditiva. Todas las filas, códigos y marcas anteriores se conservan. Antes de migrar una base v3, verificar una copia consistente sin modificar el origen:
 
-    python -m backend.upgrade_authorship --db backend/data/listas.sqlite3
+    python -m backend.verify_uruk_migration --source backend/data/listas.sqlite3
 
-La orden verifica una copia aislada sin modificar el origen. Solo cuando pasa y el backend está detenido, ejecutar con --apply; vuelve a tomar una copia consistente, migra y compara todas las filas/columnas previas. Los backups quedan en backend/data/backups. No borrar ni subir bases, informes ni respaldos a un repo o al contenedor.
-
-Las fechas de ocurrencia son YYYY-MM-DD locales; las marcas usan timestamp UTC y se muestran en la zona del navegador. El PUT repetido con el mismo estado no duplica historial. Se permiten fechas válidas pasadas y futuras; recurrentes sin fin. Los intervalos consultados son de hasta 366 días. Si dos usuarios cambian estados opuestos, prevalece la última escritura.
+Store realiza una copia de seguridad previa y una migración transaccional; los IDs de autores anteriores quedan NULL. No ejecutar dos versiones del backend sobre la misma base. Tras migrar, cada miembro debe crear su cuenta, ingresar con el código de sala previo y podrá volver a las salas desde Mis salas. No subir bases ni respaldos al repo. Las fechas son YYYY-MM-DD y la hora del cambio se almacena en UTC. La recurrencia calcula las ocurrencias del mes; no materializa eventos infinitos.
 
 ## API
 
-Ruta base /api/v1. Código de sala en X-Room-Code para recursos protegidos. POST /rooms recibe name y, solo si el servidor lo exige, create_key. GET /config informa si la clave se exige sin revelarla. POST /rooms/join recibe code. GET /room devuelve sala actual.
+Ruta base /api/v1. Las rutas de cuenta establecen cookie de sesión; recursos de salas requieren sesión, pertenencia y código X-Room-Code. Los autores se asignan del usuario autenticado en el servidor, no del cuerpo HTTP. Los usuarios que comparten nombre se diferencian por @usuario.
 
 | Método | Ruta | Uso |
 |---|---|---|
-| GET/POST | /boards | Tableros; name, kind simple o multiple |
-| GET/POST | /boards/{id}/lists | Listas |
-| GET/POST | /lists/{id}/items | Elementos; title y actor opcional en POST |
-| PUT | /items/{id}/completion | completed, actor |
+| POST | /auth/register | username, display_name, password |
+| POST | /auth/login | username, password |
+| GET | /auth/me, /auth/rooms | Cuenta y salas |
+| POST | /auth/logout | Revocar sesión |
+| POST | /rooms, /rooms/join | Crear e ingresar |
+| GET/POST | /boards | Tableros |
+| GET/POST | /boards/{id}/lists | Listas ordinarias |
+| GET/POST | /lists/{id}/items | Elementos ordinarios |
+| PUT | /items/{id}/completion | completed |
 | GET | /items/{id}/history | Historial |
-| GET/POST | /events | Eventos, GET start/end; POST title, recurrence, start_date, actor |
-| PUT | /events/{id}/occurrences/{date} | completed, actor |
+| GET/POST | /events | Eventos anteriores |
+| PUT | /events/{id}/occurrences/{date} | completed |
 | GET | /events/{id}/history | Historial |
-| GET/POST | /lists/{id}/tasks | Compatibilidad con eventos de origen anterior |
-| PUT/GET | /tasks/{id}/occurrences/{date}, /tasks/{id}/history | Compatibilidad |
+| GET/POST | /calendar-lists | Listas calendarizadas |
+| POST | /calendar-lists/{id}/events | title, start_date, end_date, recurrence, weekdays (lunes=0) |
+| GET | /calendar-lists/{id}/month?year=2027&month=1 | Ocurrencias y contadores mensuales |
+| PUT | /calendar-events/{id}/occurrences/{date} | status: pending/accepted/rejected |
+| GET | /calendar-events/{id}/occurrences/{date}/history | Historial individual |
 
-La UI exige un nombre de hasta 80 caracteres. Los clientes API antiguos pueden omitir actor y se registra autor desconocido. Códigos de error: 401 código de sala inválido, 403 clave de creación inválida, 404 recurso inexistente/ajeno, 409 lista extra en tablero simple, 400 fecha/intervalo inválido, 422 validación.
+Pruebas automatizadas:
 
-25 pruebas backend aprobadas (HTTP real, aislamiento, ocurrencias, autoría de dos personas, idempotencia y migración v2/v3); 10 comprobaciones UI aprobadas en Edge sin ventana, con 320/390 px, dos clientes, reconexión y cero errores JS/captura. También se verificó la fábrica de despliegue vía loopback: HTML/JS/CSS, clave de creación, entrada, cabeceras, base no servida y persistencia. La base de uso local migró de v2 a v3 con respaldo consistente; se preservaron todas las filas, sin errores de integridad ni de claves foráneas.
+    python -W error::ResourceWarning -m unittest discover -s backend/tests -v
+    cd frontend
+    npm run test:ui
 
+El runner UI usa sesiones de navegador independientes, un backend de loopback y archivos SQLite temporales; verifica casos de autenticación, dos personas con el mismo nombre, calendario, historial, migración, reconexión y ancho de teléfono. No modifica la base de uso. El botón Actualizar consulta los cambios de otras personas; no hay sincronización offline, edición o borrado de listas ni recuperación de cuenta aún.

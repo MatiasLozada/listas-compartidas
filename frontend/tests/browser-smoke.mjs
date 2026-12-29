@@ -12,7 +12,7 @@ const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const root = path.dirname(frontend);
 const testRoot = path.join(root, '.test-data');
 await mkdir(testRoot, { recursive: true });
-const results = await mkdtemp(path.join(testRoot, 'ui-v3-'));
+const results = await mkdtemp(path.join(testRoot, 'ui-uruk-v4-'));
 const temp = await mkdtemp(path.join(testRoot, 'browser-'));
 const processes = [];
 const clients = [];
@@ -189,7 +189,8 @@ try {
   const version = await (await fetch('http://127.0.0.1:' + debugPort + '/json/version')).json();
   const browserCDP = new CDP(version.webSocketDebuggerUrl);
   async function newPage() {
-    const { targetId } = await browserCDP.send('Target.createTarget', { url: 'about:blank' });
+    const { browserContextId } = await browserCDP.send('Target.createBrowserContext');
+    const { targetId } = await browserCDP.send('Target.createTarget', { url: 'about:blank', browserContextId });
     const targets = await (await fetch('http://127.0.0.1:' + debugPort + '/json/list')).json();
     const page = new CDP(targets.find(t => t.id === targetId).webSocketDebuggerUrl);
     await page.send('Runtime.enable');
@@ -197,13 +198,26 @@ try {
     await page.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await page.send('Page.navigate', { url });
-    await page.wait("document.querySelector('.entry-grid')");
+    await page.wait("document.querySelector('.auth-panel')");
     return page;
+  }
+  async function register(page, username, displayName) {
+    await button(page,'Crear una cuenta');
+    await page.wait("document.querySelector('#auth-display')");
+    await setValue(page,'#auth-display',displayName);
+    await setValue(page,'#auth-username',username);
+    await setValue(page,'#auth-password','a test password 123');
+    await click(page,'#auth-submit');
+    await page.wait("document.querySelector('.entry-grid')");
   }
   const first = await newPage();
   assert.match(await first.eval('document.body.innerText'), /Pequeñas tareas/);
   await screenshot(first, 'inicio-escritorio');
-  await setValue(first, '#actor-name', 'Matías');
+  await first.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
+  assert.equal(await first.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
+  await screenshot(first,'login-movil-320');
+  await first.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+  await register(first, 'matias-a', 'Matías');
   await setValue(first, '.entry-grid .inline-form input', '   ');
   assert.equal(await first.eval("document.querySelector('.entry-grid .inline-form button').disabled"), true);
   await setValue(first, '.entry-grid section:nth-child(2) input', 'INVALIDO');
@@ -234,7 +248,7 @@ try {
   await button(first, 'Hechos');
   await first.wait("document.querySelector('.task input')?.checked === true");
   assert.match(await first.eval("document.querySelector('.task').innerText"), /Realizado el .* por Matías/);
-  assert.match(await first.eval("document.querySelector('.task').innerText"), /Anotado por Matías/);
+  assert.match(await first.eval("document.querySelector('.task').innerText"), /Anotado por Matías \(@matias-a\)/);
   await click(first, '.task .text-button');
   await first.wait("document.querySelectorAll('.history li').length === 1");
   await click(first, '.task input');
@@ -281,7 +295,7 @@ try {
   await first.wait("document.querySelector('.task-check span')?.textContent === 'Leche'");
   await idle(first);
   const second = await newPage();
-  await setValue(second, '#actor-name', 'Gisela');
+  await register(second, 'matias-b', 'Matías');
   await setValue(second, '.entry-grid section:nth-child(2) input', code);
   await button(second, 'Entrar a la sala');
   await idle(second);
@@ -307,13 +321,51 @@ try {
   await idle(second);
   await button(second, 'Hechos');
   await second.wait("document.querySelectorAll('.task').length === 2");
-  assert.match(await second.eval("document.querySelector('.task:nth-child(2)').innerText"), /Realizado el .* por Gisela/);
+  assert.match(await second.eval("document.querySelector('.task:nth-child(2)').innerText"), /Realizado el .* por Matías \(@matias-b\)/);
   await screenshot(second, 'hechos-escritorio');
   await second.eval("document.querySelector('[data-tab=done]').focus()");
   await second.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowLeft', code: 'ArrowLeft' });
   await second.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowLeft', code: 'ArrowLeft' });
   assert.equal(await second.eval("document.querySelector('[data-tab=pending]').getAttribute('aria-selected')"), 'true');
-  pass('Sala compartida con dos clientes y pestañas navegables con teclado');
+  pass('Sala compartida con dos cuentas Matías de distinto usuario y pestañas navegables con teclado');
+
+  await button(first,'Listas calendarizadas');
+  await first.wait("document.querySelector('.calendar-view')");
+  await idle(first);
+  await setValue(first,'.calendar-add-list .inline-form input','Kinesiología');
+  await first.wait("document.querySelector('.calendar-add-list .inline-form button')?.disabled === false");
+  await click(first,'.calendar-add-list .inline-form button');
+  await first.wait("document.querySelector('.calendar-form')");
+  await idle(first);
+  await setValue(first,'.calendar-form input:not([type])','Kine');
+  await setValue(first,'.calendar-form select','weekly');
+  await first.wait("document.querySelectorAll('.calendar-weekdays input').length === 7");
+  await click(first,'.calendar-weekdays label:nth-child(1) input');
+  await click(first,'.calendar-weekdays label:nth-child(3) input');
+  // Date inputs are inside two labels; use selector with index rather than ambiguous last-child.
+  await first.eval("(() => {const e=document.querySelectorAll('.calendar-form input[type=date]')[0]; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'2027-01-01');e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()");
+  await first.eval("(() => {const e=document.querySelectorAll('.calendar-form input[type=date]')[1]; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'2027-01-31');e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()");
+  await button(first,'Guardar evento');
+  await first.wait("document.querySelectorAll('.calendar-occurrence').length === 8");
+  await idle(first);
+  await click(first,'.calendar-occurrence:nth-child(1) .calendar-actions button:nth-child(1)');
+  await first.wait("document.querySelectorAll('.calendar-occurrence').length === 7");
+  await idle(first);
+  await click(first,'.calendar-occurrence:nth-child(1) .calendar-actions button:nth-child(2)');
+  await first.wait("document.querySelectorAll('.calendar-occurrence').length === 6");
+  await idle(first);
+  await button(first,'Hechos');
+  await first.wait("document.querySelectorAll('.calendar-occurrence').length === 2");
+  assert.deepEqual(await first.eval("[...document.querySelectorAll('.calendar-summary strong')].map(e=>e.textContent)"),['8','1','1','6']);
+  assert.match(await first.eval("document.querySelector('.calendar-occurrence').innerText"), /Matías \(@matias-a\)/);
+  await first.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
+  assert.equal(await first.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
+  await screenshot(first,'calendar-movil-320');
+  await first.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  assert.equal(await first.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
+  await screenshot(first,'calendar-movil-390');
+  await first.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+  pass('Calendario lunes/miércoles: ocho planificados, uno aceptado, uno rechazado, seis pendientes, responsive 320px');
 
   await button(first, 'Eventos');
   await first.wait("document.querySelector('.event-form')");
@@ -347,7 +399,7 @@ try {
   pass('Eventos separados de listas: puntual, diario, semanal e historial por ocurrencia');
 
   const migrated = await newPage();
-  await setValue(migrated, '#actor-name', 'Invitado');
+  await register(migrated, 'invitado', 'Invitado');
   await setValue(migrated, '.entry-grid section:nth-child(2) input', 'LEGACYCODE');
   await button(migrated, 'Entrar a la sala');
   await idle(migrated);
@@ -398,12 +450,16 @@ try {
   assert.equal(await first.eval("document.querySelector('.task:nth-child(2) input').checked"), true);
   pass('Error de conexión, reinicio y persistencia de elementos y eventos');
 
-  await button(first, 'Salir de la sala');
+  await button(first, 'Volver a mis salas');
   await first.wait("document.querySelector('.entry-grid')");
   await setValue(first, '.entry-grid .inline-form input', 'Otra sala nueva');
   await click(first, '.entry-grid .inline-form button');
   await idle(first);
   assert.equal(await first.eval("document.querySelectorAll('nav[aria-label=Tableros] button').length"), 0);
+  await button(first,'Listas calendarizadas');
+  await first.wait("document.querySelector('.calendar-view')");
+  await idle(first);
+  assert.equal(await first.eval("document.querySelector('.calendar-view select') === null"),true);
   await button(first, 'Eventos');
   await first.wait("document.querySelector('.event-form')");
   await idle(first);

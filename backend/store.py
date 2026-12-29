@@ -118,9 +118,9 @@ class Store:
             c = db.execute('INSERT INTO lists(board_id,name) VALUES (?,?)', (board_id, name))
             return self.owned(db, 'lists', c.lastrowid, room_id)
 
-    def create_task(self, room_id, list_id, title, recurrence, start_date, actor=None):
+    def create_task(self, room_id, list_id, title, recurrence, start_date, actor=None, actor_id=None):
         # Compatibility for v1 clients. Dated tasks now live in Events.
-        return self.create_event(room_id, title, recurrence, start_date, list_id, actor)
+        return self.create_event(room_id, title, recurrence, start_date, list_id, actor, actor_id)
 
     @staticmethod
     def valid_occurrence(task, day):
@@ -132,37 +132,39 @@ class Store:
     def tasks(self, room_id, list_id, start, end):
         return self._scheduled(room_id, start, end, list_id)
 
-    def complete(self, room_id, task_id, day, completed, actor=None):
+    def complete(self, room_id, task_id, day, completed, actor=None, actor_id=None):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             task = self.owned(db, 'tasks', task_id, room_id)
             if not self.valid_occurrence(task, day):
                 raise DomainError('La fecha no corresponde a una ocurrencia de esta tarea.')
             key = (task_id, day.isoformat())
-            row = db.execute('SELECT completed_at,completed_by FROM scheduled_completions WHERE task_id=? AND occurrence_date=?', key).fetchone()
+            row = db.execute('SELECT completed_at,completed_by,completed_by_id FROM scheduled_completions WHERE task_id=? AND occurrence_date=?', key).fetchone()
             stamp = row['completed_at'] if row else None
             author = row['completed_by'] if row else None
+            author_id = row['completed_by_id'] if row else None
             if bool(stamp) != completed:
                 changed = now()
                 stamp = changed if completed else None
                 author = actor if completed else None
-                db.execute('INSERT INTO scheduled_completions(task_id,occurrence_date,completed_at,completed_by) VALUES (?,?,?,?) ON CONFLICT(task_id,occurrence_date) DO UPDATE SET completed_at=excluded.completed_at,completed_by=excluded.completed_by', (*key, stamp, author))
-                db.execute('INSERT INTO scheduled_history(task_id,occurrence_date,completed,changed_at,actor) VALUES (?,?,?,?,?)', (*key, int(completed), changed, actor))
-            return {'date': day.isoformat(), 'completed': bool(stamp), 'completed_at': stamp, 'completed_by': author}
+                author_id = actor_id if completed else None
+                db.execute('INSERT INTO scheduled_completions(task_id,occurrence_date,completed_at,completed_by,completed_by_id) VALUES (?,?,?,?,?) ON CONFLICT(task_id,occurrence_date) DO UPDATE SET completed_at=excluded.completed_at,completed_by=excluded.completed_by,completed_by_id=excluded.completed_by_id', (*key, stamp, author, author_id))
+                db.execute('INSERT INTO scheduled_history(task_id,occurrence_date,completed,changed_at,actor,actor_id) VALUES (?,?,?,?,?,?)', (*key, int(completed), changed, actor, actor_id))
+            return {'date': day.isoformat(), 'completed': bool(stamp), 'completed_at': stamp, 'completed_by': author, 'completed_by_id': author_id}
 
     def history(self, room_id, task_id):
         with self.connect() as db:
             self.owned(db, 'tasks', task_id, room_id)
-            return [dict(r) for r in db.execute('SELECT occurrence_date,completed,changed_at,actor FROM scheduled_history WHERE task_id=? ORDER BY id DESC', (task_id,))]
+            return [dict(r) for r in db.execute('SELECT occurrence_date,completed,changed_at,actor,actor_id FROM scheduled_history WHERE task_id=? ORDER BY id DESC', (task_id,))]
 
 
-    def create_event(self, room_id, title, recurrence, start_date, source_list_id=None, actor=None):
+    def create_event(self, room_id, title, recurrence, start_date, source_list_id=None, actor=None, actor_id=None):
         with self.connect() as db:
             if source_list_id is not None:
                 self.owned(db, 'lists', source_list_id, room_id)
             c = db.execute(
-                'INSERT INTO scheduled_events(room_id,source_list_id,title,recurrence,start_date,created_at,created_by) VALUES (?,?,?,?,?,?,?)',
-                (room_id, source_list_id, title, recurrence, start_date.isoformat(), now(), actor))
+                'INSERT INTO scheduled_events(room_id,source_list_id,title,recurrence,start_date,created_at,created_by,created_by_id) VALUES (?,?,?,?,?,?,?,?)',
+                (room_id, source_list_id, title, recurrence, start_date.isoformat(), now(), actor, actor_id))
             return self.owned(db, 'tasks', c.lastrowid, room_id)
 
     def room_events(self, room_id, start, end):
@@ -185,13 +187,14 @@ class Store:
             result = []
             for row in db.execute(sql + ' ORDER BY t.id', args):
                 task = dict(row)
-                marks = {r['occurrence_date']: (r['completed_at'], r['completed_by']) for r in db.execute(
+                marks = {r['occurrence_date']: (r['completed_at'], r['completed_by'], r['completed_by_id']) for r in db.execute(
                     'SELECT * FROM scheduled_completions WHERE task_id=?', (task['id'],))}
                 days = [date.fromisoformat(task['start_date'])] if task['recurrence'] == 'once' else [
                     start + timedelta(days=i) for i in range((end-start).days+1)]
-                task['occurrences'] = [{'date': d.isoformat(), 'completed_at': marks.get(d.isoformat(), (None, None))[0],
-                                        'completed_by': marks.get(d.isoformat(), (None, None))[1],
-                                        'completed': marks.get(d.isoformat(), (None, None))[0] is not None}
+                task['occurrences'] = [{'date': d.isoformat(), 'completed_at': marks.get(d.isoformat(), (None, None, None))[0],
+                                        'completed_by': marks.get(d.isoformat(), (None, None, None))[1],
+                                        'completed_by_id': marks.get(d.isoformat(), (None, None, None))[2],
+                                        'completed': marks.get(d.isoformat(), (None, None, None))[0] is not None}
                                        for d in days if self.valid_occurrence(task, d)]
                 result.append(task)
             return result
@@ -208,13 +211,13 @@ class Store:
             return [self.item_dict(r) for r in db.execute(
                 'SELECT * FROM items WHERE list_id=? ORDER BY completed_at IS NOT NULL, id', (list_id,))]
 
-    def create_item(self, room_id, list_id, title, actor=None):
+    def create_item(self, room_id, list_id, title, actor=None, actor_id=None):
         with self.connect() as db:
             self.owned(db, 'lists', list_id, room_id)
-            c = db.execute('INSERT INTO items(list_id,title,created_at,created_by) VALUES (?,?,?,?)', (list_id, title, now(), actor))
+            c = db.execute('INSERT INTO items(list_id,title,created_at,created_by,created_by_id) VALUES (?,?,?,?,?)', (list_id, title, now(), actor, actor_id))
             return self.item_dict(self.owned(db, 'items', c.lastrowid, room_id))
 
-    def complete_item(self, room_id, item_id, completed, actor=None):
+    def complete_item(self, room_id, item_id, completed, actor=None, actor_id=None):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             item = self.owned(db, 'items', item_id, room_id)
@@ -222,13 +225,14 @@ class Store:
                 changed = now()
                 item['completed_at'] = changed if completed else None
                 item['completed_by'] = actor if completed else None
-                db.execute('UPDATE items SET completed_at=?,completed_by=? WHERE id=?', (item['completed_at'], item['completed_by'], item_id))
-                db.execute('INSERT INTO item_history(item_id,completed,changed_at,actor) VALUES (?,?,?,?)',
-                           (item_id, int(completed), changed, actor))
+                item['completed_by_id'] = actor_id if completed else None
+                db.execute('UPDATE items SET completed_at=?,completed_by=?,completed_by_id=? WHERE id=?', (item['completed_at'], item['completed_by'], item['completed_by_id'], item_id))
+                db.execute('INSERT INTO item_history(item_id,completed,changed_at,actor,actor_id) VALUES (?,?,?,?,?)',
+                           (item_id, int(completed), changed, actor, actor_id))
             return self.item_dict(item)
 
     def item_history(self, room_id, item_id):
         with self.connect() as db:
             self.owned(db, 'items', item_id, room_id)
             return [dict(r) for r in db.execute(
-                'SELECT completed,changed_at,actor FROM item_history WHERE item_id=? ORDER BY id DESC', (item_id,))]
+                'SELECT completed,changed_at,actor,actor_id FROM item_history WHERE item_id=? ORDER BY id DESC', (item_id,))]
