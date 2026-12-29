@@ -654,3 +654,20 @@ button.reject, button.danger { color: #933b2b; background: #fff4f1; border-color
 .invitation-notice { max-width: 480px; margin: 0 auto 14px; background: #e4eee4; }
 .invitation-notice p { margin: 5px 0 8px; }
 .invitation-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+/* Beta access and administration */
+.account-actions, .permission-actions, .admin-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; }
+.account-actions { justify-content:flex-end; }
+.permission-note { margin:10px 0; padding:10px; background:#eff5ef; border:1px solid #d7e4d8; border-radius:8px; color:var(--text); overflow-wrap:anywhere; }
+.permission-note p { margin:8px 0 0; }
+.permission-actions > button { flex:1 1 118px; }
+.status-chip.approved { background:#e2f1e8; color:#165f40; }
+.status-chip.revoked { background:#f9e9e4; color:#8b3e2d; }
+.admin-controls { margin:12px 0; align-items:end; }
+.admin-controls label { flex:1 1 180px; margin:0; }
+.admin-controls button { flex:1 1 145px; }
+.admin-requests { display:grid; gap:10px; }
+.admin-request { min-width:0; overflow-wrap:anywhere; }
+.admin-request .permission-actions { margin-top:10px; }
+.admin-request .reject-button { color:#8b3e2d; border-color:#e6bcb2; }
+@media(min-width:760px){ .admin-requests { grid-template-columns:repeat(2,minmax(0,1fr)); } .admin-controls button { flex:0 1 auto; } }

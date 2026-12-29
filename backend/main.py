@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from backend.store import DomainError, Store
 from backend.identity import Identity, SESSION_TTL_SECONDS
 from backend.calendar_lists import CalendarLists
+from backend.creation_permissions import CreationPermissions
 
 
 class NameInput(BaseModel):
@@ -81,14 +82,23 @@ class CalendarResponseInput(BaseModel):
     status: Literal['pending', 'accepted', 'rejected']
 
 
-def create_app(db_path=None, *, require_auth=True, secure_cookie=False):
+class CreationDecisionInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    status: Literal['approved','rejected','revoked']
+
+
+def create_app(db_path=None, *, require_auth=True, secure_cookie=False, beta_mode=None, admin_username=None):
     store = Store(db_path or os.environ.get('LISTAS_DB') or Path(__file__).parent / 'data' / 'listas.sqlite3')
     identity = Identity(store)
     calendar = CalendarLists(store)
+    permissions = CreationPermissions(store, beta_mode=beta_mode,
+                                      admin_username=admin_username if admin_username is not None else os.environ.get('LISTAS_ADMIN_USERNAME'))
+    if permissions.beta_mode and not require_auth:
+        raise RuntimeError('Beta mode cannot operate without authentication.')
     cookie_name = 'uruk_session'
     signup_attempts = deque()
     signup_lock = Lock()
-    app = FastAPI(title='Uruk · Listas compartidas', version='2.1.0', description='API de salas con cuenta, código de invitación y calendario.')
+    app = FastAPI(title='Uruk · Listas compartidas', version='2.2.0', description='API de salas con cuenta, código de invitación y calendario.')
     # Legacy mode is used only by isolated regression tests; the real app always requires a session.
     app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173', 'http://127.0.0.1:5173'],
                        allow_methods=['GET', 'POST', 'PUT'], allow_headers=['Content-Type', 'X-Room-Code'])
@@ -166,6 +176,27 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False):
             raise DomainError('Iniciá sesión.', 401)
         return identity.memberships(user['id'])
 
+    def authenticated_id(user):
+        if not user:
+            raise DomainError('Iniciá sesión.', 401)
+        return user['id']
+
+    @app.get('/api/v1/auth/creation-permission')
+    def creation_permission(user: Account):
+        return permissions.permission(authenticated_id(user))
+
+    @app.post('/api/v1/auth/creation-request')
+    def creation_request(user: Account):
+        return permissions.request(authenticated_id(user))
+
+    @app.get('/api/v1/admin/creation-requests')
+    def creation_requests(user: Account):
+        return permissions.requests(authenticated_id(user))
+
+    @app.put('/api/v1/admin/creation-requests/{user_id}')
+    def creation_decision(user_id: int, body: CreationDecisionInput, user: Account):
+        return permissions.decide(authenticated_id(user), user_id, body.status)
+
     Room = Annotated[dict, Depends(room)]
 
     @app.get('/api/v1/health')
@@ -174,10 +205,12 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False):
 
     @app.get('/api/v1/config')
     def config():
-        return {'requires_create_key': bool(os.environ.get('LISTAS_CREATE_KEY'))}
+        return {'requires_create_key': not require_auth and bool(os.environ.get('LISTAS_CREATE_KEY')), 'beta_mode': permissions.beta_mode}
 
     @app.post('/api/v1/rooms', status_code=201)
     def create_room(body: RoomInput, user: Account):
+        if user:
+            return permissions.create_room(authenticated_id(user), body.name)
         key = os.environ.get('LISTAS_CREATE_KEY')
         if key and not secrets.compare_digest(key.encode('utf-8'), (body.create_key or '').encode('utf-8')):
             raise DomainError('La clave para crear salas no es válida.', 403)

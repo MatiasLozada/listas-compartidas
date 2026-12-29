@@ -6,6 +6,7 @@
 !backend/migrations.py
 !backend/deploy.py
 !backend/identity.py
+!backend/creation_permissions.py
 !backend/calendar_lists.py
 !backend/requirements.txt
 !frontend/

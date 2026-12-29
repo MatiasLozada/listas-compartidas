@@ -62,13 +62,16 @@ class Store:
 
     def create_room(self, name):
         with self.connect() as db:
-            for _ in range(5):
-                code = ''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(10))
-                try:
-                    cursor = db.execute('INSERT INTO rooms(name,code,created_at) VALUES (?,?,?)', (name, code, now()))
-                    return dict(db.execute('SELECT * FROM rooms WHERE id=?', (cursor.lastrowid,)).fetchone())
-                except sqlite3.IntegrityError:
-                    continue
+            return self._create_room(db, name)
+
+    def _create_room(self, db, name):
+        for _ in range(5):
+            code = ''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(10))
+            try:
+                cursor = db.execute('INSERT INTO rooms(name,code,created_at) VALUES (?,?,?)', (name, code, now()))
+                return dict(db.execute('SELECT * FROM rooms WHERE id=?', (cursor.lastrowid,)).fetchone())
+            except sqlite3.IntegrityError:
+                continue
         raise DomainError('No se pudo generar el código. Intentá nuevamente.', 503)
 
     def room(self, code):

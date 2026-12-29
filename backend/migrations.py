@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-VERSION = 5
+VERSION = 6
 
 STATEMENTS = [
     """CREATE TABLE scheduled_events (
@@ -43,12 +43,12 @@ def migrate(db, path):
         raise RuntimeError('La base pertenece a una versión más nueva. No se modificó.')
     if version == VERSION:
         return
-    if version not in (0, 1, 2, 3, 4):
+    if version not in (0, 1, 2, 3, 4, 5):
         raise RuntimeError('Versión de base no compatible.')
     if db.execute('PRAGMA foreign_key_check').fetchone():
         raise RuntimeError('La base tiene referencias inválidas; se canceló la migración.')
     backup_path = None
-    if db.execute('SELECT EXISTS(SELECT 1 FROM rooms)').fetchone()[0]:
+    if version == 5 or db.execute('SELECT EXISTS(SELECT 1 FROM rooms)').fetchone()[0]:
         folder = Path(path).resolve().parent / 'backups'
         folder.mkdir(exist_ok=True)
         name = Path(path).name + f'.pre-v{VERSION}-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid4().hex + '.sqlite3'
@@ -62,17 +62,23 @@ def migrate(db, path):
         finally:
             target.close()
             source.close()
+    if version == 5:
+        migrate_beta(db)
+        return backup_path
     if version == 4:
         migrate_board_hierarchy(db)
+        migrate_beta(db)
         return backup_path
     if version == 3:
         migrate_uruk(db)
         migrate_board_hierarchy(db)
+        migrate_beta(db)
         return backup_path
     if version == 2:
         migrate_authorship(db)
         migrate_uruk(db)
         migrate_board_hierarchy(db)
+        migrate_beta(db)
         return backup_path
 
     db.execute("ALTER TABLE boards ADD COLUMN kind TEXT NOT NULL DEFAULT 'multiple' CHECK(kind IN ('simple','multiple'))")
@@ -104,6 +110,7 @@ def migrate(db, path):
     migrate_authorship(db)
     migrate_uruk(db)
     migrate_board_hierarchy(db)
+    migrate_beta(db)
     return backup_path
 
 
@@ -139,3 +146,10 @@ def migrate_board_hierarchy(db):
     if db.execute('PRAGMA foreign_key_check').fetchone():
         raise RuntimeError('La migración de tableros produjo referencias inválidas.')
     db.execute('INSERT INTO schema_migrations VALUES (?,?)', (5, datetime.now(timezone.utc).isoformat()))
+
+def migrate_beta(db):
+    from backend.creation_permissions import migrate_creation_permissions
+    migrate_creation_permissions(db)
+    if db.execute('PRAGMA foreign_key_check').fetchone():
+        raise RuntimeError('La migración beta produjo referencias inválidas.')
+    db.execute('INSERT INTO schema_migrations VALUES (?,?)', (6, datetime.now(timezone.utc).isoformat()))

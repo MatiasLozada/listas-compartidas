@@ -161,7 +161,8 @@ try {
   await until(() => seed.exitCode !== null || seed.launchError, 'crear fixture v1');
   if (seed.launchError || seed.exitCode !== 0) throw new Error(seed.launchError?.message || seed.output);
   const backendArgs = ['-m', 'uvicorn', 'backend.main:create_app', '--factory', '--host', '127.0.0.1', '--port', String(backendPort)];
-  const backendOptions = { env: { ...process.env, LISTAS_DB: db } };
+  const { LISTAS_ADMIN_USERNAME: ignoredAdmin, LISTAS_CREATE_KEY: ignoredKey, ...localTestEnv } = process.env;
+  const backendOptions = { env: { ...localTestEnv, LISTAS_DB: db } };
   backend = launch(process.env.PYTHON || 'python', backendArgs, backendOptions);
   await healthy('http://127.0.0.1:' + backendPort + '/api/v1/health', backend);
   const vite = launch(process.execPath, [path.join(frontend, 'node_modules/vite/bin/vite.js'), 'preview', '--host', '127.0.0.1', '--port', String(frontendPort)],
@@ -200,7 +201,7 @@ try {
     await setValue(page,'#auth-username',username);
     await setValue(page,'#auth-password','a test password 123');
     await click(page,'#auth-submit');
-    await page.wait("document.querySelector('.entry-grid')");
+    await page.wait("document.querySelector('.creation-panel')?.dataset.permissionStatus && document.querySelector('.creation-panel').getAttribute('aria-busy') === 'false'");
   }
   const first = await newPage();
   assert.equal(await first.eval("document.querySelector('.hero-tagline').textContent"), 'Pequeñas tareas en un espacio en común.');
@@ -527,6 +528,93 @@ try {
   await idle(first);
   assert.equal(await first.eval("document.querySelector('.calendar-view select, .legacy-events-nav')"),null);
   pass('Otra sala no ve tableros ni eventos ajenos');
+  // Independent beta database: seed the real owner first in local permissive mode,
+  // then bind that existing username by restarting with the beta owner configuration.
+  await stop(backend);
+  const betaDb = path.join(temp, 'beta.sqlite3');
+  const betaSeed = {env:{...localTestEnv, LISTAS_DB: betaDb}};
+  backend = launch(process.env.PYTHON || 'python', backendArgs, betaSeed);
+  await healthy('http://127.0.0.1:' + backendPort + '/api/v1/health', backend);
+  const owner = await newPage();
+  await register(owner,'matias','Matías');
+  await stop(backend);
+  const betaOptions = {env:{...betaSeed.env, LISTAS_ADMIN_USERNAME:'matias'}};
+  backend = launch(process.env.PYTHON || 'python', backendArgs, betaOptions);
+  await healthy('http://127.0.0.1:' + backendPort + '/api/v1/health', backend);
+  await owner.send('Page.reload',{ignoreCache:true});
+  await owner.wait("document.querySelector('.admin-toggle') && document.querySelector('.creation-panel .inline-form input')");
+  await setValue(owner,'.creation-panel .inline-form input','Sala de beta');
+  await click(owner,'.creation-panel .inline-form button');
+  await idle(owner);
+  const betaCode = await owner.eval("document.querySelector('.invite code').textContent");
+  const betaLink = await owner.eval("document.querySelector('.invite-link-details input').value");
+  await button(owner,'Volver a mis salas');
+  await owner.wait("document.querySelector('.admin-toggle')");
+  const applicant = await newPage();
+  await register(applicant,'solicitante','Solicitante');
+  await applicant.wait("document.querySelector('.creation-panel')?.dataset.permissionStatus === 'not_requested'");
+  assert.equal(await applicant.eval("document.querySelector('.admin-toggle, .creation-panel input, .creation-panel [type=password]')"),null);
+  assert.equal(await applicant.eval("document.body.innerText.includes('Clave privada de creación')"),false);
+  await click(applicant,'.request-permission');
+  await applicant.wait("document.querySelector('.creation-panel')?.dataset.permissionStatus === 'pending'");
+  assert.equal(await applicant.eval("document.querySelector('.request-permission, .creation-panel input')"),null);
+  for (const width of [320,390]) {
+    await applicant.send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});
+    assert.equal(await applicant.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
+    await screenshot(applicant,'beta-pendiente-'+width);
+  }
+  // Joining by code and by link must remain functional while permission is pending.
+  await setValue(applicant,'.entry-grid section:nth-child(2) input',betaCode);
+  await button(applicant,'Entrar a la sala'); await idle(applicant);
+  await button(applicant,'Volver a mis salas');
+  await applicant.wait("document.querySelector('.creation-panel')?.dataset.permissionStatus === 'pending'");
+  await applicant.send('Page.navigate',{url:betaLink}); await idle(applicant);
+  assert.equal(await applicant.eval("document.querySelector('.room-header h1').textContent"),'Sala de beta');
+  await button(applicant,'Volver a mis salas');
+  await applicant.wait("document.querySelector('.creation-panel')?.dataset.permissionStatus === 'pending'");
+  assert.equal(await applicant.eval("document.querySelectorAll('.my-rooms .nav-item').length"),1);
+  await click(owner,'.admin-toggle');
+  await owner.wait("document.querySelector('.admin-request[data-username=solicitante][data-status=pending]')");
+  await owner.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
+  assert.equal(await owner.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
+  await screenshot(owner,'beta-admin-pendiente-320');
+  await owner.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+  await screenshot(owner,'beta-admin-pendiente-desktop');
+  await click(owner,'.admin-request[data-username=solicitante] .permission-actions button:first-child');
+  await owner.wait("document.querySelector('.admin-request[data-username=solicitante][data-status=approved]')");
+  await click(applicant,'.refresh-permission');
+  await applicant.wait("document.querySelector('.creation-panel')?.dataset.permissionStatus === 'approved' && document.querySelector('.creation-panel input')");
+  for (const name of ['Primera propia','Segunda propia']) {
+    await setValue(applicant,'.creation-panel .inline-form input',name);
+    await click(applicant,'.creation-panel .inline-form button'); await idle(applicant);
+    await button(applicant,'Volver a mis salas');
+    await applicant.wait("document.querySelector('.creation-panel input')");
+  }
+  await applicant.wait("document.querySelectorAll('.my-rooms .nav-item').length === 3");
+  await click(owner,'.admin-request[data-username=solicitante] .permission-actions button');
+  await owner.wait("document.querySelector('.admin-request[data-username=solicitante][data-status=revoked]')");
+  await click(applicant,'.refresh-permission');
+  await applicant.wait("document.querySelector('.creation-panel')?.dataset.permissionStatus === 'revoked'");
+  assert.equal(await applicant.eval("document.querySelector('.creation-panel input')"),null);
+  assert.equal(await applicant.eval("document.querySelectorAll('.my-rooms .nav-item').length"),3);
+  await button(applicant,'Primera propia'); await idle(applicant);
+  await button(applicant,'Volver a mis salas');
+  await applicant.wait("document.querySelector('.creation-panel')?.dataset.permissionStatus === 'revoked'");
+  const rejected = await newPage();
+  await register(rejected,'rechazado','Rechazado');
+  await click(rejected,'.request-permission');
+  await rejected.wait("document.querySelector('.creation-panel')?.dataset.permissionStatus === 'pending'");
+  await button(owner,'Actualizar solicitudes');
+  await owner.wait("document.querySelector('.admin-request[data-username=rechazado][data-status=pending]')");
+  await click(owner,'.admin-request[data-username=rechazado] .permission-actions button:nth-child(2)');
+  await owner.wait("document.querySelector('.admin-request[data-username=rechazado][data-status=rejected]')");
+  await click(rejected,'.refresh-permission');
+  await rejected.wait("document.querySelector('.creation-panel')?.dataset.permissionStatus === 'rejected'");
+  assert.equal(await rejected.eval("document.querySelector('.creation-panel input, .admin-toggle')"),null);
+  await setValue(owner,'.admin-dashboard select','revoked');
+  assert.equal(await owner.eval("document.querySelectorAll('.admin-request').length"),1);
+  pass('Beta: autorización general por cuenta, administrador exclusivo, invitaciones y códigos pendientes, dos salas aprobadas, revocación conserva salas, rechazo y filtros; sin clave visible y responsive');
+
   assert.deepEqual(runtimeErrors, []);
   pass('Sin excepciones JavaScript del navegador');
   await writeFile(path.join(results, 'report.json'), JSON.stringify({ date: new Date().toISOString(), browser: version.Browser, tests: report, runtimeErrors, screenshotErrors }, null, 2));

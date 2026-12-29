@@ -23,7 +23,7 @@ class HierarchyTest(unittest.TestCase):
         store = Store(self.db)
         self.assertEqual(snapshot(store.migration_backup, tables, columns), (version,tables,columns,before))
         after_version, _, _, after = snapshot(self.db, tables, columns)
-        self.assertEqual(after_version, 5)
+        self.assertEqual(after_version, 6)
         ids = {r[0] for r in before["boards"]}
         after["boards"] = [r for r in after["boards"] if r[0] in ids]
         self.assertEqual(after, before)
@@ -31,7 +31,7 @@ class HierarchyTest(unittest.TestCase):
         return store
 
     def test_v4_to_v5_migrates_real_data(self):
-        with patch('backend.migrations.migrate_board_hierarchy'):
+        with patch('backend.migrations.migrate_board_hierarchy'), patch('backend.migrations.migrate_beta'):
             store = Store(self.db)
         room = store.create_room("Sala")
         # v4 old rows are created directly because current methods require v5 markers.
@@ -55,7 +55,7 @@ class HierarchyTest(unittest.TestCase):
         self.assertEqual(calendar.history(room["id"],51,"2028-02-02")[0]["actor_id"],1)
 
     def test_v3_to_v5_and_fresh(self):
-        with patch('backend.migrations.migrate_uruk'), patch('backend.migrations.migrate_board_hierarchy'):
+        with patch('backend.migrations.migrate_uruk'), patch('backend.migrations.migrate_board_hierarchy'), patch('backend.migrations.migrate_beta'):
             store = Store(self.db)
         room = store.create_room("Sala")
         with store.connect() as db:

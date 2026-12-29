@@ -391,13 +391,83 @@ function AuthForm({ onAuth, busy, invited = false }) {
   </section>;
 }
 
+const permissionLabels = {
+  not_requested: 'Sin solicitar', pending: 'Pendiente', approved: 'Aprobada',
+  rejected: 'Rechazada', revoked: 'Revocada'
+};
+
+function CreationPanel({ permission, loading, error, busy, onRefresh, onRequest, onCreate }) {
+  const status = permission?.status;
+  return <section className="panel creation-panel" data-permission-status={status || ''} aria-busy={loading}>
+    <span className="step">01 / EMPEZAR</span>
+    <h2>Creá una sala</h2>
+    <p className="muted">Un lugar para los planes de todos los días.</p>
+    <Status loading={loading} error={error}/>
+    {!loading && !error && permission?.can_create ? <>
+      {permission.beta_mode && <p className="permission-note"><span className="status-chip approved">Autorizado</span> Podés crear todas las salas que necesites.</p>}
+      <NameForm label="Nombre de la sala" busy={busy} onSave={onCreate}/>{permission.beta_mode && <button className="text-button refresh-permission" disabled={busy} onClick={onRefresh}>Actualizar estado</button>}
+    </> : !loading && !error && status && <>
+      <div className="permission-note" role="status">
+        <span className={'status-chip ' + status}>{permissionLabels[status]}</span>
+        <p>{status === 'not_requested' ? 'Uruk está en beta. Solicitá autorización una sola vez para poder crear salas.' : status === 'pending' ? 'Tu solicitud está en revisión. Mientras tanto podés unirte a otras salas.' : status === 'rejected' ? 'La solicitud no fue aprobada. Podés volver a solicitar autorización.' : 'Tu autorización fue revocada. Tus salas actuales siguen disponibles y podés solicitar nuevamente.'}</p>
+      </div>
+      <div className="permission-actions">
+        {status !== 'pending' && <button className="request-permission" disabled={busy} onClick={onRequest}>{status === 'not_requested' ? 'Solicitar autorización' : 'Volver a solicitar'}</button>}
+        <button className="secondary refresh-permission" disabled={busy || loading} onClick={onRefresh}>Actualizar estado</button>
+      </div>
+    </>}
+    {!loading && error && <button className="secondary refresh-permission" disabled={busy} onClick={onRefresh}>Reintentar</button>}
+  </section>;
+}
+
+function AdminDashboard({ onClose }) {
+  const [revision, setRevision] = useState(0);
+  const [filter, setFilter] = useState('all');
+  const [working, setWorking] = useState(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const {data: requests, loading, error: loadError} = useRemote('/admin/creation-requests', undefined, revision);
+  const visible = requests.filter(r => filter === 'all' || r.status === filter);
+  const pendingCount = requests.filter(r => r.status === 'pending').length;
+  async function decide(record, status) {
+    setWorking(record.user_id); setError(''); setNotice('');
+    try {
+      await api('/admin/creation-requests/' + record.user_id, {method:'PUT', body:{status}});
+      setNotice((permissionLabels[status] || status) + ': @' + record.username);
+      setRevision(v => v + 1);
+    } catch (e) { setError(e.message); }
+    finally { setWorking(null); }
+  }
+  return <section className="panel admin-dashboard" aria-busy={loading}>
+    <div className="section-header"><div><p className="eyebrow">ADMINISTRACIÓN · BETA</p><h2>Permisos para crear salas</h2>{!loading && !loadError && <p className="muted">{pendingCount} {pendingCount === 1 ? 'pendiente' : 'pendientes'}</p>}</div><button className="secondary" onClick={onClose} disabled={working !== null}>Volver</button></div>
+    <p className="muted">La autorización es por cuenta, no por sala. Revocar el permiso impide crear salas nuevas, sin eliminar las que ya existen.</p>
+    <div className="admin-controls"><label>Filtrar solicitudes<select value={filter} onChange={e => setFilter(e.target.value)}><option value="all">Todas</option>{Object.entries(permissionLabels).filter(([key]) => key !== 'not_requested').map(([key,label])=><option value={key} key={key}>{label}</option>)}</select></label><button className="secondary" disabled={loading || working !== null} onClick={() => setRevision(v => v + 1)}>Actualizar solicitudes</button></div>
+    <Status loading={loading} error={loadError}/>
+    {error && <p className="error" role="alert">{error}</p>}
+    {notice && <p className="permission-note" role="status">{notice}</p>}
+    {!loading && !loadError && !visible.length && <p className="empty-small">No hay solicitudes en este estado.</p>}
+    <div className="admin-requests">{visible.map(r => <article className="admin-request task" key={r.user_id} data-username={r.username} data-status={r.status}>
+      <div className="calendar-occurrence-heading"><div><strong>{r.display_name}</strong><p className="muted">@{r.username}</p></div><span className={'status-chip '+r.status}>{permissionLabels[r.status] || r.status}</span></div>
+      {r.requested_at && <p className="muted">Solicitud: {stamp(r.requested_at)}</p>}
+      {r.decided_at && <p className="muted">Última decisión: {stamp(r.decided_at)}</p>}
+      <div className="permission-actions">
+        {r.status !== 'approved' && <button disabled={working !== null || loading} onClick={() => decide(r,'approved')}>Aprobar</button>}
+        {r.status === 'pending' && <button className="secondary reject-button" disabled={working !== null || loading} onClick={() => decide(r,'rejected')}>Rechazar</button>}
+        {r.status === 'approved' && <button className="secondary reject-button" disabled={working !== null || loading} onClick={() => decide(r,'revoked')}>Revocar permiso</button>}
+      </div>
+    </article>)}</div>
+  </section>;
+}
+
 function App() {
   const [user, setUser] = useState(null);
   const [checking, setChecking] = useState(true);
   const [room, setRoom] = useState(null);
   const [rooms, setRooms] = useState([]);
-  const [requiresKey, setRequiresKey] = useState(false);
-  const [createKey, setCreateKey] = useState('');
+  const [permissionRevision, setPermissionRevision] = useState(0);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const {data: permission, loading: permissionLoading, error: permissionError} = useRemote(user ? '/auth/creation-permission' : '', undefined, permissionRevision);
+  const refreshPermission = () => setPermissionRevision(v => v + 1);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -423,8 +493,7 @@ function App() {
     setBusy(true); setError('');
     try {
       const joined = await api('/rooms/join', { method: 'POST', body: { code: target } });
-      setRoom(joined);
-      setCreateKey('');
+      setRoom(joined); setAdminOpen(false);
       setCode('');
       clearInvitationLocation();
       setInvitation('');
@@ -433,7 +502,6 @@ function App() {
   }
   useEffect(() => {
     const controller = new AbortController();
-    api('/config', { signal: controller.signal }).then(c => setRequiresKey(c.requires_create_key)).catch(() => {});
     api('/auth/me', { signal: controller.signal }).then(u => setUser(u)).catch(e => { if (e.name !== 'AbortError' && e.status !== 401) setError(e.message); }).finally(() => { if (!controller.signal.aborted) setChecking(false); });
     return () => controller.abort();
   }, []);
@@ -456,15 +524,21 @@ function App() {
     catch (e) { setError(e.message); return false; }
     finally { setBusy(false); }
   }
+  async function requestCreation() {
+    setBusy(true); setError('');
+    try { await api('/auth/creation-request', {method:'POST'}); refreshPermission(); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
   async function enter(path, body) {
     setBusy(true); setError('');
-    try { setRoom(await api(path, { method: 'POST', body })); setCreateKey(''); cancelInvitation(); return true; }
-    catch (e) { setError(e.message); return false; }
+    try { setRoom(await api(path, { method: 'POST', body })); setAdminOpen(false); cancelInvitation(); return true; }
+    catch (e) { setError(e.message); if (path === '/rooms') refreshPermission(); return false; }
     finally { setBusy(false); }
   }
   async function logout() {
     setBusy(true); setError('');
-    try { await api('/auth/logout', {method:'POST'}); setUser(null); setRoom(null); setRooms([]); setCode(''); setCreateKey(''); attemptedInvitation.current = ''; }
+    try { await api('/auth/logout', {method:'POST'}); setUser(null); setRoom(null); setRooms([]); setCode(''); setAdminOpen(false); attemptedInvitation.current = ''; }
     catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
@@ -479,12 +553,13 @@ function App() {
       </section>}
       {error && <div className="error" role="alert">{error}</div>}
       {checking ? <p role="status">Cargando tu sesión…</p> : !user ? <AuthForm key={invitation ? 'invited' : 'normal'} busy={busy} onAuth={authenticate} invited={!!invitation}/> : <>
-        <div className="account-header"><p>Hola, <strong>{label}</strong></p><button className="secondary" disabled={busy} onClick={logout}>Cerrar sesión</button></div>
+        <div className="account-header"><p>Hola, <strong>{label}</strong></p><div className="account-actions">{permission?.is_admin && !permissionLoading && <button className="secondary admin-toggle" disabled={busy} onClick={() => setAdminOpen(v => !v)}>{adminOpen ? 'Mis salas' : 'Administrar permisos'}</button>}<button className="secondary" disabled={busy} onClick={logout}>Cerrar sesión</button></div></div>
+        {adminOpen && permission?.is_admin ? <AdminDashboard onClose={() => setAdminOpen(false)}/> : <>
         {!!rooms.length && <section className="panel my-rooms"><h2>Mis salas</h2><div className="room-grid">{rooms.map(r => <button className="nav-item" key={r.id} disabled={busy} onClick={()=>{setRoom(r);cancelInvitation();}}>{r.name}<small>Abrir sala</small></button>)}</div></section>}
         <div className="entry-grid">
-          <section className="panel"><span className="step">01 / EMPEZAR</span><h2>Creá una sala</h2><p className="muted">Un lugar para los planes de todos los días.</p>{requiresKey && <label>Clave privada de creación<input type="password" maxLength={200} autoComplete="off" value={createKey} onChange={e => setCreateKey(e.target.value)}/><small className="muted">Solo para crear salas. No es el código de invitación.</small></label>}<NameForm label="Nombre de la sala" busy={busy || (requiresKey && !createKey)} onSave={name => enter('/rooms', { name, ...(requiresKey ? { create_key: createKey } : {}) })}/></section>
+          <CreationPanel permission={permission} loading={permissionLoading} error={permissionError} busy={busy} onRefresh={refreshPermission} onRequest={requestCreation} onCreate={name => enter('/rooms', { name })}/>
           <section className="panel"><span className="step">02 / SUMARSE</span><h2>¿Ya te invitaron?</h2><p className="muted">Ingresá el código que te compartieron. Las salas anteriores siguen disponibles con sus códigos.</p><form onSubmit={e => { e.preventDefault(); enter('/rooms/join', { code: code.trim() }); }}><label>Código de sala<input required maxLength={32} autoCapitalize="characters" autoComplete="off" spellCheck={false} value={code} onChange={e => setCode(e.target.value.toUpperCase())} placeholder="ABCDEFGHIJ"/></label><button disabled={busy || !code.trim()}>Entrar a la sala</button></form></section>
-        </div><p className="footnote">Tu sesión identifica tus cambios. Compartí el código o enlace de las salas únicamente con personas de confianza. Conservá la contraseña: todavía no hay una recuperación automática.</p>
+        </div><p className="footnote">Tu sesión identifica tus cambios. Compartí el código o enlace de las salas únicamente con personas de confianza. Conservá la contraseña: todavía no hay una recuperación automática.</p></>}
       </>}
     </>}
   </div>;

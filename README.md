@@ -2,10 +2,11 @@
 
 Aplicación web en español para organizar compras, pendientes y rutinas con familiares y amigos. Inspirada en las antiguas tablillas de arcilla de Uruk. React + Vite, Python + FastAPI y SQLite. Diseño pensado primero para teléfonos; funciona también en escritorio.
 
-## Funciones (2.1)
+## Funciones (2.2)
 
 - Registro e inicio de sesión con un usuario único (sin distinguir mayúsculas) y nombre visible que puede repetirse. Contraseñas derivadas con PBKDF2-SHA256, sal individual, tokens de sesión aleatorios almacenados por hash; cookies HttpOnly/SameSite Strict y Secure en HTTPS. Límite de intentos de login y registro.
-- Crear salas con código de invitación, ingresar con la cuenta y recuperar las salas guardadas en **Mis salas**. Se puede copiar o compartir un enlace de invitación: quien lo abre ingresa automáticamente a la sala tras registrarse o iniciar sesión. Compartir el código o enlace solo con personas de confianza; todos los miembros pueden leer y modificar esa sala. En un servidor configurado con clave de creación, se requiere esa clave para crear, no para ingresar.
+- Crear salas con código de invitación, ingresar con la cuenta y recuperar las salas guardadas en **Mis salas**. Se puede copiar o compartir un enlace de invitación: quien lo abre ingresa automáticamente a la sala tras registrarse o iniciar sesión. Compartir el código o enlace solo con personas de confianza; todos los miembros pueden leer y modificar esa sala.
+- En la beta, una cuenta solicita permiso general de creación de salas desde **Mis salas**. El administrador aprueba, rechaza o revoca el permiso desde su panel. Una aprobación permite crear nuevas salas sin repetir la solicitud; la revocación impide nuevas creaciones, pero conserva las salas y pertenencias. Entrar e invitar a una sala existente no requiere permiso de creación. No se comparte ninguna clave privada con usuarios.
 - Tableros simples o con varias listas ordinarias: Pendientes, Hechos e historial por persona, con autor identificado por su usuario.
 - Eventos anteriores (puntuales, diarios, semanales) conservados dentro del tablero especial **Eventos anteriores**, cuando existen, sin alterar sus marcas.
 - **Tableros calendarizados**: crear el tablero con este tipo, añadir una o varias listas calendarizadas dentro de él y, dentro de cada lista, programar una actividad una sola vez, diariamente o en varios días de la semana; fechas inicial y final opcional para recurrentes. Marcar cada ocurrencia aceptada, rechazada o pendiente y consultar su historial.
@@ -28,11 +29,11 @@ En otra terminal:
 
 Abrir http://127.0.0.1:5173. Vite redirige /api a FastAPI. Salud: http://127.0.0.1:8000/api/v1/health; OpenAPI: http://127.0.0.1:8000/docs.
 
-Compilar con npm run build dentro de frontend. LISTAS_DB permite seleccionar otra base. La base predeterminada es backend/data/listas.sqlite3. Los datos, respaldos, credenciales, dependencias y resultados de pruebas no se versionan.
+Compilar con npm run build dentro de frontend. LISTAS_DB permite seleccionar otra base. La base predeterminada es backend/data/listas.sqlite3. Los datos, respaldos, credenciales, dependencias y resultados de pruebas no se versionan. En desarrollo local sin administración configurada, la creación puede quedar abierta para pruebas. En producción, configurar LISTAS_ADMIN_USERNAME con el usuario existente del propietario antes de activar la beta; su identidad de administrador se guarda por ID, no se concede al registrarse con un nombre parecido. No incluir un usuario concreto ni claves en código público.
 
 ## Datos y migraciones
 
-El esquema v5 añade la relación tablero → lista calendarizada y conserva las cuentas, sesiones, salas, eventos, respuestas e historial del esquema v4. Las listas calendarizadas de la versión 2.0 aparecen dentro de tableros del mismo nombre; no se cambian sus identificadores. Antes de migrar una base v3 o v4, verificar una copia consistente sin modificar el origen:
+El esquema v6 añade el administrador y las solicitudes/permisos de creación de salas de forma aditiva. El esquema v5 añade la relación tablero → lista calendarizada y conserva las cuentas, sesiones, salas, eventos, respuestas e historial del esquema v4. Las listas calendarizadas de la versión 2.0 aparecen dentro de tableros del mismo nombre; no se cambian sus identificadores. Antes de migrar una base v3, v4 o v5, verificar una copia consistente sin modificar el origen:
 
     python -m backend.verify_uruk_migration --source backend/data/listas.sqlite3
 
@@ -48,7 +49,11 @@ Ruta base /api/v1. Las rutas de cuenta establecen cookie de sesión; recursos de
 | POST | /auth/login | username, password |
 | GET | /auth/me, /auth/rooms | Cuenta y salas |
 | POST | /auth/logout | Revocar sesión |
-| POST | /rooms, /rooms/join | Crear e ingresar |
+| GET | /auth/creation-permission | Permiso y estado de solicitud de la cuenta |
+| POST | /auth/creation-request | Solicitar permiso general de creación |
+| GET | /admin/creation-requests | Revisar solicitudes (administrador) |
+| PUT | /admin/creation-requests/{user_id} | Aprobar, rechazar o revocar (administrador) |
+| POST | /rooms, /rooms/join | Crear con permiso e ingresar por invitación |
 | GET/POST | /boards | Tableros simple, multiple o calendarized |
 | GET/POST | /boards/{id}/lists | Listas ordinarias |
 | GET/POST | /lists/{id}/items | Elementos ordinarios |

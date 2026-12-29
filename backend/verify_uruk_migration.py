@@ -27,11 +27,11 @@ def verify(path):
     candidate=folder/'candidate.sqlite3'
     backup(path,original)
     version,tables,cols,before=snapshot(original)
-    assert version in (3,4), 'Expected a v3 or v4 database'
+    assert version in (3,4,5), 'Expected a v3, v4 or v5 database'
     backup(original,candidate)
     store=Store(candidate)
     after_version,_,_,after=snapshot(candidate,tables,cols)
-    assert after_version==5
+    assert after_version==6
     old_board_ids={r[0] for r in before['boards']}
     after['boards']=[r for r in after['boards'] if r[0] in old_board_ids]
     assert after==before
@@ -44,12 +44,12 @@ def verify(path):
                 assert db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]==0
         assert not db.execute('''SELECT 1 FROM calendar_lists l LEFT JOIN boards b ON b.id=l.board_id
             LEFT JOIN calendar_boards cb ON cb.board_id=b.id
-            WHERE cb.board_id IS NULL OR b.room_id!=l.room_id OR b.name!=l.name''').fetchone()
+            WHERE cb.board_id IS NULL OR b.room_id!=l.room_id OR (? < 5 AND b.name!=l.name)''', (version,)).fetchone()
         assert not db.execute('''SELECT 1 FROM scheduled_events e WHERE NOT EXISTS(
             SELECT 1 FROM boards b JOIN calendar_boards cb ON cb.board_id=b.id
             WHERE b.room_id=e.room_id AND cb.has_legacy_events=1)''').fetchone()
     assert Store(candidate).migration_backup is None
-    return {'source_version':version,'candidate_version':5,'all_previous_rows_preserved':True,
+    return {'source_version':version,'candidate_version':6,'all_previous_rows_preserved':True,
             'counts':{t:len(rows) for t,rows in before.items()},
             'integrity_check':'ok','foreign_key_errors':0,'legacy_actor_ids_preserved':True,'tested_copy_only':True}
 
