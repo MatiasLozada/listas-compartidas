@@ -1,0 +1,430 @@
+// No browser libraries or downloads: Node 22 + installed Edge/Chrome via CDP.
+// Run npm run test:ui. Uses only loopback servers and an isolated temporary database.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = path.dirname(frontend);
+const testRoot = path.join(root, '.test-data');
+await mkdir(testRoot, { recursive: true });
+const results = await mkdtemp(path.join(testRoot, 'ui-v3-'));
+const temp = await mkdtemp(path.join(testRoot, 'browser-'));
+const processes = [];
+const clients = [];
+const report = [];
+const runtimeErrors = [];
+const screenshotErrors = [];
+const browserPath = process.env.BROWSER_PATH || [
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  '/usr/bin/chromium', '/usr/bin/google-chrome'
+].find(existsSync);
+if (!browserPath) throw new Error('No hay Edge/Chrome instalado. Configurá BROWSER_PATH; esta prueba no descarga navegadores.');
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(fn, label, timeout = 12000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await fn()) return;
+    await delay(70);
+  }
+  throw new Error('Tiempo agotado: ' + label);
+}
+async function freePort() {
+  const server = net.createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  return port;
+}
+function launch(command, args, options = {}) {
+  const process = spawn(command, args, { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...options });
+  process.output = '';
+  process.stdout.on('data', data => { process.output += data; });
+  process.stderr.on('data', data => { process.output += data; });
+  process.on('error', error => { process.launchError = error; });
+  processes.push(process);
+  return process;
+}
+async function stop(process) {
+  if (!process || process.exitCode !== null || process.signalCode !== null) return;
+  process.kill();
+  await until(() => process.exitCode !== null || process.signalCode !== null, 'detener proceso', 5000);
+}
+async function healthy(url, process) {
+  await until(async () => {
+    if (process.launchError) throw process.launchError;
+    if (process.exitCode !== null) throw new Error(process.output);
+    try { return (await fetch(url)).ok; } catch { return false; }
+  }, url);
+}
+class CDP {
+  constructor(url) {
+    this.socket = new WebSocket(url);
+    this.pending = new Map();
+    this.id = 0;
+    this.socket.addEventListener('message', event => {
+      const message = JSON.parse(event.data);
+      if (message.id) {
+        const pending = this.pending.get(message.id);
+        if (pending) {
+          clearTimeout(pending.timer);
+          this.pending.delete(message.id);
+          message.error ? pending.reject(new Error(JSON.stringify(message.error))) : pending.resolve(message.result);
+        }
+      } else if (message.method === 'Runtime.exceptionThrown') {
+        runtimeErrors.push(message.params.exceptionDetails);
+      } else if (message.method === 'Fetch.requestPaused') {
+        const request = message.params;
+        const url = new URL(request.request.url);
+        const allowed = ['127.0.0.1', 'localhost'].includes(url.hostname) || ['data:', 'about:'].includes(url.protocol);
+        this.send(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest',
+          { requestId: request.requestId, ...(!allowed ? { errorReason: 'BlockedByClient' } : {}) }).catch(() => {});
+      }
+    });
+    this.ready = new Promise((resolve, reject) => {
+      this.socket.addEventListener('open', resolve, { once: true });
+      this.socket.addEventListener('error', reject, { once: true });
+    });
+    clients.push(this);
+  }
+  async send(method, params = {}) {
+    await this.ready;
+    const id = ++this.id;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('CDP timeout: ' + method)); }, method === 'Page.captureScreenshot' ? 30000 : 12000);
+      this.pending.set(id, { resolve, reject, timer });
+      this.socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  async eval(expression) {
+    const response = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
+    return response.result.value;
+  }
+  async wait(expression, label = expression) { await until(() => this.eval('Boolean(' + expression + ')'), label); }
+  close() { this.socket.close(); }
+}
+const q = JSON.stringify;
+async function setValue(page, selector, value) {
+  await page.eval(`(() => {
+    const element = document.querySelector(${q(selector)});
+    if (!element) throw new Error('Missing input: ' + ${q(selector)});
+    const proto = element.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(element, ${q(value)});
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+}
+async function click(page, selector) {
+  await page.eval(`(() => {
+    const element = document.querySelector(${q(selector)});
+    if (!element || element.disabled) throw new Error('Missing or disabled: ' + ${q(selector)});
+    element.click();
+  })()`);
+}
+async function button(page, text) {
+  await page.eval(`(() => {
+    const element = [...document.querySelectorAll('button')].find(b => b.textContent === ${q(text)} || b.firstChild?.textContent === ${q(text)});
+    if (!element || element.disabled) throw new Error('Missing or disabled button: ' + ${q(text)});
+    element.click();
+  })()`);
+}
+const idle = page => page.wait("document.querySelector('.main-panel')?.getAttribute('aria-busy') === 'false'");
+async function task(page, title, frequency) {
+  await setValue(page, '.task-form input[type=text], .task-form input:not([type])', title);
+  await setValue(page, '.task-form select', frequency);
+  await setValue(page, '.task-form input[type=date]', '2026-12-24');
+  await button(page, 'Agregar evento');
+  await page.wait(`[...document.querySelectorAll('.task-check span')].some(e => e.textContent === ${q(title)})`);
+  await idle(page);
+}
+async function screenshot(page, name) {
+  // Headless Chromium may stall when capturing an inactive tab after emulation.
+  // Capture failures are reported separately and never skip functional assertions.
+  try {
+    await page.send('Page.bringToFront');
+    const image = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+    await writeFile(path.join(results, name + '.png'), Buffer.from(image.data, 'base64'));
+  } catch (error) {
+    screenshotErrors.push({ name, error: error.message });
+    console.warn('CAPTURE FAILED ' + name + ': ' + error.message);
+  }
+}
+function pass(name) { report.push(name); console.log('PASS ' + name); }
+
+let backend;
+try {
+  const backendPort = await freePort();
+  const frontendPort = await freePort();
+  const db = path.join(temp, 'test.sqlite3');
+  const seed = launch(process.env.PYTHON || 'python', ['-c',
+    'from backend.tests.legacy_fixture import create_legacy; import sys; create_legacy(sys.argv[1])', db]);
+  await until(() => seed.exitCode !== null || seed.launchError, 'crear fixture v1');
+  if (seed.launchError || seed.exitCode !== 0) throw new Error(seed.launchError?.message || seed.output);
+  const backendArgs = ['-m', 'uvicorn', 'backend.main:create_app', '--factory', '--host', '127.0.0.1', '--port', String(backendPort)];
+  const backendOptions = { env: { ...process.env, LISTAS_DB: db } };
+  backend = launch(process.env.PYTHON || 'python', backendArgs, backendOptions);
+  await healthy('http://127.0.0.1:' + backendPort + '/api/v1/health', backend);
+  const vite = launch(process.execPath, [path.join(frontend, 'node_modules/vite/bin/vite.js'), 'preview', '--host', '127.0.0.1', '--port', String(frontendPort)],
+    { cwd: frontend, env: { ...process.env, LISTAS_API_TARGET: 'http://127.0.0.1:' + backendPort } });
+  const url = 'http://127.0.0.1:' + frontendPort;
+  await healthy(url, vite);
+  const profile = path.join(temp, 'profile');
+  const browser = launch(browserPath, ['--headless=new', '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
+    '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--disable-component-update', '--disable-sync', '--disable-extensions', 'about:blank']);
+  let debugPort;
+  await until(async () => {
+    if (browser.launchError) throw browser.launchError;
+    try { debugPort = (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; return !!debugPort; }
+    catch { return false; }
+  }, 'iniciar Edge');
+  const version = await (await fetch('http://127.0.0.1:' + debugPort + '/json/version')).json();
+  const browserCDP = new CDP(version.webSocketDebuggerUrl);
+  async function newPage() {
+    const { targetId } = await browserCDP.send('Target.createTarget', { url: 'about:blank' });
+    const targets = await (await fetch('http://127.0.0.1:' + debugPort + '/json/list')).json();
+    const page = new CDP(targets.find(t => t.id === targetId).webSocketDebuggerUrl);
+    await page.send('Runtime.enable');
+    await page.send('Page.enable');
+    await page.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await page.send('Page.navigate', { url });
+    await page.wait("document.querySelector('.entry-grid')");
+    return page;
+  }
+  const first = await newPage();
+  assert.match(await first.eval('document.body.innerText'), /Pequeñas tareas/);
+  await screenshot(first, 'inicio-escritorio');
+  await setValue(first, '#actor-name', 'Matías');
+  await setValue(first, '.entry-grid .inline-form input', '   ');
+  assert.equal(await first.eval("document.querySelector('.entry-grid .inline-form button').disabled"), true);
+  await setValue(first, '.entry-grid section:nth-child(2) input', 'INVALIDO');
+  await button(first, 'Entrar a la sala');
+  await first.wait("document.querySelector('[role=alert]')?.textContent.includes('inválido')");
+  pass('Validación de nombre vacío y código inválido en español');
+
+  await setValue(first, '.entry-grid .inline-form input', 'Prueba compartida');
+  await click(first, '.entry-grid .inline-form button');
+  await idle(first);
+  const code = await first.eval("document.querySelector('.invite code').textContent");
+  assert.equal(code.length, 10);
+  assert.match(await first.eval("document.querySelector('.room-header').innerText"), /Matías/);
+  await setValue(first, '.board-form input', 'Compra semanal');
+  await setValue(first, '.board-form select', 'simple');
+  await click(first, '.board-form button');
+  await first.wait("document.querySelector('.item-form')");
+  await idle(first);
+  assert.equal(await first.eval("document.querySelectorAll('.main-panel input[type=date], .main-panel select').length"), 0);
+  assert.equal(await first.eval("!!document.querySelector('nav[aria-label=Listas]')"), false);
+  await setValue(first, '.item-form input', 'Pan');
+  await button(first, 'Agregar elemento');
+  await first.wait("document.querySelector('.task-check span')?.textContent === 'Pan'");
+  await idle(first);
+  await click(first, '.task input');
+  await first.wait("!document.querySelector('.task')");
+  await idle(first);
+  await button(first, 'Hechos');
+  await first.wait("document.querySelector('.task input')?.checked === true");
+  assert.match(await first.eval("document.querySelector('.task').innerText"), /Realizado el .* por Matías/);
+  assert.match(await first.eval("document.querySelector('.task').innerText"), /Anotado por Matías/);
+  await click(first, '.task .text-button');
+  await first.wait("document.querySelectorAll('.history li').length === 1");
+  await click(first, '.task input');
+  await first.wait("!document.querySelector('.task')");
+  await idle(first);
+  await button(first, 'Pendientes');
+  await first.wait("document.querySelector('.task-check span')?.textContent === 'Pan'");
+  await click(first, '.task input');
+  await first.wait("!document.querySelector('.task')");
+  await idle(first);
+  await first.wait("document.querySelectorAll('.history li').length === 3");
+  await setValue(first, '.item-form input', 'Leche');
+  await button(first, 'Agregar elemento');
+  await first.wait("document.querySelector('.task-check span')?.textContent === 'Leche'");
+  await idle(first);
+  pass('Tablero simple directo: elementos sin fecha, Pendientes/Hechos, timestamp e historial al desmarcar');
+
+  await setValue(first, '.board-form input', 'Trabajo');
+  await setValue(first, '.board-form select', 'multiple');
+  await click(first, '.board-form button');
+  await first.wait("document.querySelector('aside .inline-form')");
+  await idle(first);
+  await setValue(first, 'aside .inline-form input', 'Ideas');
+  await click(first, 'aside .inline-form button');
+  await first.wait("document.querySelector('.item-form')");
+  await idle(first);
+  await setValue(first, '.item-form input', 'Preparar demo');
+  await button(first, 'Agregar elemento');
+  await first.wait("document.querySelector('.task-check span')?.textContent === 'Preparar demo'");
+  await idle(first);
+  await button(first, 'Hechos');
+  await setValue(first, 'aside .inline-form input', 'Revisión');
+  await click(first, 'aside .inline-form button');
+  await first.wait("document.querySelector('.main-panel h2')?.textContent === 'Revisión'");
+  await idle(first);
+  assert.equal(await first.eval("document.querySelector('[data-tab=pending]').getAttribute('aria-selected')"), 'true');
+  await button(first, 'Ideas');
+  await first.wait("document.querySelector('.task-check span')?.textContent === 'Preparar demo'");
+  await idle(first);
+  assert.equal(await first.eval("document.querySelectorAll('nav[aria-label=Listas] button').length"), 2);
+  pass('Tablero de varias listas, selección explícita y Pendientes por defecto al entrar');
+
+  await button(first, 'Compra semanal');
+  await first.wait("document.querySelector('.task-check span')?.textContent === 'Leche'");
+  await idle(first);
+  const second = await newPage();
+  await setValue(second, '#actor-name', 'Gisela');
+  await setValue(second, '.entry-grid section:nth-child(2) input', code);
+  await button(second, 'Entrar a la sala');
+  await idle(second);
+  await button(second, 'Compra semanal');
+  await second.wait("document.querySelector('.task-check span')?.textContent === 'Leche'");
+  await idle(second);
+  await click(first, '.task input');
+  await first.wait("!document.querySelector('.task')");
+  await idle(first);
+  await button(second, 'Actualizar');
+  await second.wait("!document.querySelector('.task')");
+  await idle(second);
+  await button(second, 'Hechos');
+  await second.wait("document.querySelectorAll('.task').length === 2");
+  assert.match(await second.eval("document.querySelector('.task').innerText"), /Matías/);
+  await click(second, '.task:nth-child(2) input');
+  await second.wait("document.querySelectorAll('.task').length === 1");
+  await idle(second);
+  await button(second, 'Pendientes');
+  await second.wait("document.querySelectorAll('.task').length === 1");
+  await click(second, '.task input');
+  await second.wait("!document.querySelector('.task')");
+  await idle(second);
+  await button(second, 'Hechos');
+  await second.wait("document.querySelectorAll('.task').length === 2");
+  assert.match(await second.eval("document.querySelector('.task:nth-child(2)').innerText"), /Realizado el .* por Gisela/);
+  await screenshot(second, 'hechos-escritorio');
+  await second.eval("document.querySelector('[data-tab=done]').focus()");
+  await second.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowLeft', code: 'ArrowLeft' });
+  await second.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowLeft', code: 'ArrowLeft' });
+  assert.equal(await second.eval("document.querySelector('[data-tab=pending]').getAttribute('aria-selected')"), 'true');
+  pass('Sala compartida con dos clientes y pestañas navegables con teclado');
+
+  await button(first, 'Eventos');
+  await first.wait("document.querySelector('.event-form')");
+  await idle(first);
+  await setValue(first, '.date-row input', '2026-12-24');
+  await idle(first);
+  await task(first, 'Control anual', 'once');
+  await task(first, 'Regar plantas', 'daily');
+  await task(first, 'Limpiar balcón', 'weekly');
+  assert.equal(await first.eval("document.querySelectorAll('.task').length"), 3);
+  await click(first, '.task:nth-child(2) input');
+  await first.wait("document.querySelector('.task:nth-child(2) input')?.checked === true");
+  await idle(first);
+  await setValue(first, '.date-row input', '2026-12-25');
+  await first.wait("document.querySelectorAll('.task').length === 2 && document.querySelector('.inactive-task')");
+  await idle(first);
+  assert.equal(await first.eval("document.querySelector('.task:nth-child(2) input').checked"), false);
+  await click(first, '.task:nth-child(2) input');
+  await first.wait("document.querySelector('.task:nth-child(2) input')?.checked === true");
+  await idle(first);
+  await click(first, '.task:nth-child(2) input');
+  await first.wait("document.querySelector('.task:nth-child(2) input')?.checked === false");
+  await idle(first);
+  await click(first, '.task:nth-child(2) .text-button');
+  await first.wait("document.querySelectorAll('.history li').length === 3");
+  await setValue(first, '.date-row input', '2026-12-24');
+  await first.wait("document.querySelectorAll('.task').length === 3");
+  await idle(first);
+  assert.equal(await first.eval("document.querySelector('.task:nth-child(2) input').checked"), true);
+  await screenshot(first, 'eventos-escritorio');
+  pass('Eventos separados de listas: puntual, diario, semanal e historial por ocurrencia');
+
+  const migrated = await newPage();
+  await setValue(migrated, '#actor-name', 'Invitado');
+  await setValue(migrated, '.entry-grid section:nth-child(2) input', 'LEGACYCODE');
+  await button(migrated, 'Entrar a la sala');
+  await idle(migrated);
+  await button(migrated, 'Compras');
+  await migrated.wait("document.querySelector('nav[aria-label=Listas] button')");
+  await idle(migrated);
+  await button(migrated, 'Pendientes');
+  await migrated.wait("document.querySelector('.item-form')");
+  await idle(migrated);
+  assert.equal(await migrated.eval("document.querySelectorAll('.task').length"), 0);
+  await button(migrated, 'Eventos');
+  await migrated.wait("document.querySelector('.event-form')");
+  await idle(migrated);
+  await setValue(migrated, '.date-row input', '2026-12-24');
+  await migrated.wait("document.querySelectorAll('.task').length === 3");
+  await idle(migrated);
+  assert.equal(await migrated.eval("document.querySelector('.task input').checked"), true);
+  assert.match(await migrated.eval("document.querySelector('.task').innerText"), /Origen: Compras \/ Pendientes/);
+  assert.match(await migrated.eval("document.querySelector('.task').innerText"), /Persona desconocida/);
+  await click(migrated, '.task:nth-child(2) .text-button');
+  await migrated.wait("document.querySelectorAll('.history li').length === 3");
+  await screenshot(migrated, 'eventos-migrados');
+  pass('Base v1 migrada visible en Eventos con marcas, origen e historial conservados');
+
+  await button(second, 'Hechos');
+  for (const width of [390, 320]) {
+    await second.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true });
+    assert.equal(await second.eval('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    if (width === 390) await screenshot(second, 'lista-movil');
+    await first.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true });
+    assert.equal(await first.eval('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    if (width === 390) await screenshot(first, 'eventos-movil');
+  }
+  pass('Listas y Eventos sin desborde horizontal en 390 y 320 px');
+
+  await stop(backend);
+  await button(second, 'Actualizar');
+  await second.wait("document.querySelector('[role=alert]')?.textContent.includes('backend')");
+  assert.equal(await second.eval("document.querySelectorAll('.task').length"), 0);
+  backend = launch(process.env.PYTHON || 'python', backendArgs, backendOptions);
+  await healthy('http://127.0.0.1:' + backendPort + '/api/v1/health', backend);
+  await button(second, 'Actualizar');
+  await second.wait("document.querySelectorAll('.task').length === 2");
+  await idle(second);
+  await button(first, 'Actualizar');
+  await first.wait("document.querySelectorAll('.task').length === 3");
+  await idle(first);
+  assert.equal(await first.eval("document.querySelector('.task:nth-child(2) input').checked"), true);
+  pass('Error de conexión, reinicio y persistencia de elementos y eventos');
+
+  await button(first, 'Salir de la sala');
+  await first.wait("document.querySelector('.entry-grid')");
+  await setValue(first, '.entry-grid .inline-form input', 'Otra sala nueva');
+  await click(first, '.entry-grid .inline-form button');
+  await idle(first);
+  assert.equal(await first.eval("document.querySelectorAll('nav[aria-label=Tableros] button').length"), 0);
+  await button(first, 'Eventos');
+  await first.wait("document.querySelector('.event-form')");
+  await idle(first);
+  assert.equal(await first.eval("document.querySelectorAll('.task').length"), 0);
+  pass('Otra sala no ve tableros ni eventos ajenos');
+  assert.deepEqual(runtimeErrors, []);
+  pass('Sin excepciones JavaScript del navegador');
+  await writeFile(path.join(results, 'report.json'), JSON.stringify({ date: new Date().toISOString(), browser: version.Browser, tests: report, runtimeErrors, screenshotErrors }, null, 2));
+  console.log('Capturas con error: ' + screenshotErrors.length);
+  console.log('Resultado funcional: ' + report.length + ' comprobaciones aprobadas. Evidencias: ' + results);
+} catch (error) {
+  await writeFile(path.join(results, 'failure.txt'), String(error.stack));
+  throw error;
+} finally {
+  for (const client of clients) client.close();
+  for (const process of processes.reverse()) {
+    await stop(process).catch(() => {});
+  }
+  await writeFile(path.join(results, 'processes.log'), processes.map(p => p.output).join('\n---\n'));
+  // Only the unique directory created by this invocation is disposable.
+  if (path.dirname(temp) === testRoot && path.basename(temp).startsWith('browser-')) {
+    await rm(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 }).catch(error => console.warn('Limpieza pendiente:', temp, error.message));
+  }
+}

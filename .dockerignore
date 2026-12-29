@@ -1,0 +1,16 @@
+**
+!backend/
+!backend/__init__.py
+!backend/main.py
+!backend/store.py
+!backend/migrations.py
+!backend/deploy.py
+!backend/requirements.txt
+!frontend/
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/vite.config.js
+!frontend/src/
+!frontend/src/**
+!Dockerfile

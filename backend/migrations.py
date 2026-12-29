@@ -1,0 +1,107 @@
+"""Versioned additive migrations. Preserve legacy rows and unknown authors."""
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+VERSION = 3
+
+STATEMENTS = [
+    """CREATE TABLE scheduled_events (
+        id INTEGER PRIMARY KEY, room_id INTEGER NOT NULL REFERENCES rooms(id),
+        source_list_id INTEGER REFERENCES lists(id), title TEXT NOT NULL,
+        recurrence TEXT NOT NULL CHECK(recurrence IN ('once','daily','weekly')),
+        start_date TEXT NOT NULL, created_at TEXT NOT NULL)""",
+    """CREATE TABLE scheduled_completions (
+        task_id INTEGER NOT NULL REFERENCES scheduled_events(id), occurrence_date TEXT NOT NULL,
+        completed_at TEXT, PRIMARY KEY(task_id, occurrence_date))""",
+    """CREATE TABLE scheduled_history (
+        id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES scheduled_events(id),
+        occurrence_date TEXT NOT NULL, completed INTEGER NOT NULL CHECK(completed IN (0,1)),
+        changed_at TEXT NOT NULL)""",
+    """CREATE TABLE items (
+        id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFERENCES lists(id),
+        title TEXT NOT NULL, created_at TEXT NOT NULL, completed_at TEXT)""",
+    """CREATE TABLE item_history (
+        id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id),
+        completed INTEGER NOT NULL CHECK(completed IN (0,1)), changed_at TEXT NOT NULL)""",
+    "CREATE INDEX scheduled_room ON scheduled_events(room_id)",
+    "CREATE INDEX scheduled_source ON scheduled_events(source_list_id)",
+    "CREATE INDEX scheduled_history_task ON scheduled_history(task_id, occurrence_date)",
+    "CREATE INDEX items_list ON items(list_id, completed_at)",
+    "CREATE INDEX item_history_item ON item_history(item_id)",
+]
+
+
+def migrate(db, path):
+    # Lock writers while checking version, taking backup and applying the migration.
+    # Do not use executescript here: it would implicitly commit the transaction.
+    db.execute('BEGIN IMMEDIATE')
+    db.execute('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
+    version = db.execute('SELECT COALESCE(MAX(version), 0) FROM schema_migrations').fetchone()[0]
+    if version > VERSION:
+        raise RuntimeError('La base pertenece a una versión más nueva. No se modificó.')
+    if version == VERSION:
+        return
+    if version not in (0, 1, 2):
+        raise RuntimeError('Versión de base no compatible.')
+    if db.execute('PRAGMA foreign_key_check').fetchone():
+        raise RuntimeError('La base tiene referencias inválidas; se canceló la migración.')
+    backup_path = None
+    if db.execute('SELECT EXISTS(SELECT 1 FROM rooms)').fetchone()[0]:
+        folder = Path(path).resolve().parent / 'backups'
+        folder.mkdir(exist_ok=True)
+        name = Path(path).name + f'.pre-v{VERSION}-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid4().hex + '.sqlite3'
+        backup_path = folder / name
+        # A separate reader can take a consistent backup while BEGIN IMMEDIATE
+        # prevents any concurrent writer from changing the source.
+        source = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
+        target = sqlite3.connect(backup_path)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+            source.close()
+    if version == 2:
+        migrate_authorship(db)
+        return backup_path
+
+    db.execute("ALTER TABLE boards ADD COLUMN kind TEXT NOT NULL DEFAULT 'multiple' CHECK(kind IN ('simple','multiple'))")
+    for statement in STATEMENTS:
+        db.execute(statement)
+    db.execute("""INSERT INTO scheduled_events(id,room_id,source_list_id,title,recurrence,start_date,created_at)
+        SELECT t.id,b.room_id,t.list_id,t.title,t.recurrence,t.start_date,t.created_at
+        FROM tasks t JOIN lists l ON l.id=t.list_id JOIN boards b ON b.id=l.board_id""")
+    db.execute('INSERT INTO scheduled_completions SELECT * FROM completions')
+    db.execute('INSERT INTO scheduled_history SELECT * FROM events')
+    for old, new in [('tasks', 'scheduled_events'), ('completions', 'scheduled_completions'), ('events', 'scheduled_history')]:
+        if db.execute('SELECT COUNT(*) FROM ' + old).fetchone()[0] != db.execute('SELECT COUNT(*) FROM ' + new).fetchone()[0]:
+            raise RuntimeError('La copia de datos no coincide; se canceló la migración.')
+    if db.execute('PRAGMA foreign_key_check').fetchone():
+        raise RuntimeError('La migración produjo referencias inválidas; se canceló.')
+
+    # Fail closed if an obsolete server accidentally tries to write v1 task data.
+    for table in ('tasks', 'completions', 'events'):
+        for operation in ('INSERT', 'UPDATE', 'DELETE'):
+            db.execute("CREATE TRIGGER archived_" + table + "_" + operation.lower() +
+                       " BEFORE " + operation + " ON " + table +
+                       " BEGIN SELECT RAISE(ABORT, 'v1 tables archived; use updated backend'); END")
+    db.execute("""CREATE TRIGGER simple_board_single_list BEFORE INSERT ON lists
+        WHEN (SELECT kind FROM boards WHERE id=NEW.board_id)='simple'
+         AND EXISTS(SELECT 1 FROM lists WHERE board_id=NEW.board_id)
+        BEGIN SELECT RAISE(ABORT, 'simple board already has its list'); END""")
+
+    db.execute('INSERT INTO schema_migrations VALUES (?,?)', (2, datetime.now(timezone.utc).isoformat()))
+    migrate_authorship(db)
+    return backup_path
+
+
+def migrate_authorship(db):
+    # Old records have no trustworthy attribution: leave all new columns NULL.
+    for table, column in [('items','created_by'), ('items','completed_by'),
+                          ('item_history','actor'), ('scheduled_events','created_by'),
+                          ('scheduled_completions','completed_by'), ('scheduled_history','actor')]:
+        db.execute(f'ALTER TABLE {table} ADD COLUMN {column} TEXT')
+    if db.execute('PRAGMA foreign_key_check').fetchone():
+        raise RuntimeError('La migración produjo referencias inválidas.')
+    db.execute('INSERT INTO schema_migrations VALUES (?,?)', (3, datetime.now(timezone.utc).isoformat()))
