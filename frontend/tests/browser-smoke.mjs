@@ -203,7 +203,7 @@ try {
     await page.wait("document.querySelector('.entry-grid')");
   }
   const first = await newPage();
-  assert.equal(await first.eval("document.querySelector('.hero-tagline').textContent"), 'Pequeñas tareas en un espacio En Común.');
+  assert.equal(await first.eval("document.querySelector('.hero-tagline').textContent"), 'Pequeñas tareas en un espacio en común.');
   assert.equal(await first.eval("document.querySelector('.hero-tagline br, .brand small')"), null);
   assert.equal(await first.eval("document.querySelector('.hero-tagline').getBoundingClientRect().height <= parseFloat(getComputedStyle(document.querySelector('.hero-tagline')).lineHeight) + 1"), true);
   await screenshot(first, 'inicio-escritorio');

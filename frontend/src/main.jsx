@@ -402,7 +402,7 @@ function App() {
   return <div className="shell">
     <div className="brand"><span aria-hidden="true">✓</span> Uruk</div>
     {room && user ? <Workspace key={room.id} room={room} actor={label} leave={() => { setRoom(null); setError(''); setCode(''); }}/> : <>
-      <header className="hero"><p className="eyebrow">MENOS MENSAJES. MÁS HECHO.</p><h1 className="hero-tagline">Pequeñas tareas en un espacio En Común.</h1><p>Organizá proyectos, pendientes y rutinas con las personas que quieras.</p></header>
+      <header className="hero"><p className="eyebrow">MENOS MENSAJES. MÁS HECHO.</p><h1 className="hero-tagline">Pequeñas tareas en un espacio en común.</h1><p>Organizá proyectos, pendientes y rutinas con las personas que quieras.</p></header>
       {error && <div className="error" role="alert">{error}</div>}
       {checking ? <p role="status">Cargando tu sesión…</p> : !user ? <AuthForm busy={busy} onAuth={authenticate}/> : <>
         <div className="account-header"><p>Hola, <strong>{label}</strong></p><button className="secondary" disabled={busy} onClick={logout}>Cerrar sesión</button></div>
