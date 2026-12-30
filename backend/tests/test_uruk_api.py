@@ -96,6 +96,26 @@ class UrukAPITest(unittest.TestCase):
         self.assertEqual(result['counts'],{'planned':8,'accepted':1,'rejected':1,'pending':6})
         history=self.call(c1,'GET',base+'2027-01-06/history',code=code)[1]
         self.assertEqual(history[0]['actor_id'],b[1]['id'])
+        # Existing separate lists remain in storage; their events appear in one calendar.
+        self.assertEqual(self.call(c1,'POST','/calendar-lists/'+str(other['id'])+'/events',
+                         {'title':'Medicacion','recurrence':'once','start_date':'2027-01-04'},code)[0],201)
+        merged='/boards/'+str(board['id'])+'/calendar'
+        result=self.call(c1,'GET',merged+'/month?year=2027&month=1',code=code)[1]
+        self.assertEqual(result['counts'],{'planned':9,'accepted':1,'rejected':1,'pending':7})
+        self.assertEqual({e['title'] for e in result['events']},{'Kine','Medicacion'})
+        self.assertEqual(self.call(c1,'GET',path+'/month?year=2027&month=1',code=code)[1]['counts']['planned'],8)
+        # Empty calendar board accepts events directly; no manual list creation.
+        _,new_board,_=self.call(c1,'POST','/boards',{'name':'Directo','kind':'calendarized'},code)
+        direct='/boards/'+str(new_board['id'])+'/calendar'
+        self.assertEqual(self.call(c1,'GET',direct+'/month?year=2027&month=1',code=code)[1]['counts']['planned'],0)
+        for title in ['Evento A','Evento B']:
+            self.assertEqual(self.call(c1,'POST',direct+'/events',{'title':title,'recurrence':'once','start_date':'2027-01-04'},code)[0],201)
+        self.assertEqual(self.call(c1,'GET',direct+'/month?year=2027&month=1',code=code)[1]['counts']['planned'],2)
+        self.assertEqual(len(self.call(c1,'GET','/boards/'+str(new_board['id'])+'/calendar-lists',code=code)[1]),1)
+        simple_id=next(b['id'] for b in self.call(c1,'GET','/boards',code=code)[1] if b['kind']=='simple')
+        self.assertEqual(self.call(c1,'GET','/boards/'+str(simple_id)+'/calendar/month?year=2027&month=1',code=code)[0],404)
+        self.assertEqual(self.call(anon,'GET',direct+'/month?year=2027&month=1',code=code)[0],401)
+
         self.assertEqual(self.call(c1,'POST','/auth/logout')[0],200)
         self.assertEqual(self.call(c1,'GET','/boards',code=code)[0],401)
         self.assertEqual(self.call(c1,'POST','/auth/login',{'username':'MATIAS-A','password':password})[0],200)

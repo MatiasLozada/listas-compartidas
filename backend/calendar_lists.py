@@ -181,10 +181,11 @@ class CalendarLists:
 
     @staticmethod
     def _owned_board(db, room_id, board_id):
-        row = db.execute("""SELECT b.id FROM boards b JOIN calendar_boards cb ON cb.board_id=b.id
+        row = db.execute("""SELECT b.id,b.name FROM boards b JOIN calendar_boards cb ON cb.board_id=b.id
             WHERE b.id=? AND b.room_id=?""", (board_id, room_id)).fetchone()
         if row is None:
             raise DomainError('Tablero calendarizado no encontrado en esta sala.', 404)
+        return dict(row)
 
     def list(self, room_id, board_id=None):
         with self.store.connect() as db:
@@ -211,7 +212,7 @@ class CalendarLists:
                                 (room_id, name, now(), label, actor_id, board_id))
             return self._owned_list(db, room_id, cursor.lastrowid)
 
-    def create_event(self, room_id, list_id, title, start_date, end_date, recurrence, weekdays, actor):
+    def create_event(self, room_id, list_id, title, start_date, end_date, recurrence, weekdays, actor, *, board_id=None):
         title = _text(title, 240, 'El título')
         start = _date(start_date)
         end = _date(end_date) if end_date is not None else None
@@ -222,6 +223,18 @@ class CalendarLists:
         days = _weekdays(recurrence, weekdays, start)
         actor_id, label = _actor(actor)
         with self.store.connect() as db:
+            if board_id is not None:
+                # Serialize first event creation so two members cannot create duplicate
+                # implicit storage lists. Older lists remain intact and all are shown.
+                db.execute('BEGIN IMMEDIATE')
+                board = self._owned_board(db, room_id, board_id)
+                row = db.execute('SELECT id FROM calendar_lists WHERE room_id=? AND board_id=? ORDER BY id LIMIT 1',
+                                 (room_id, board_id)).fetchone()
+                if row is None:
+                    list_id = db.execute('INSERT INTO calendar_lists(room_id,name,created_at,created_by,created_by_id,board_id) VALUES (?,?,?,?,?,?)',
+                                         (room_id, board['name'], now(), label, actor_id, board_id)).lastrowid
+                else:
+                    list_id = row['id']
             self._owned_list(db, room_id, list_id)
             cursor = db.execute("""INSERT INTO calendar_events(
                 list_id,title,start_date,end_date,recurrence,weekdays,created_at,created_by,created_by_id)
@@ -229,7 +242,7 @@ class CalendarLists:
                 end.isoformat() if end is not None else None, recurrence, json.dumps(days), now(), label, actor_id))
             return self._owned_event(db, room_id, cursor.lastrowid)
 
-    def month(self, room_id, list_id, year, month):
+    def month(self, room_id, list_id, year, month, *, board_id=None):
         if type(year) is not int or type(month) is not int:
             raise DomainError('Mes o año inválido.')
         try:
@@ -243,14 +256,25 @@ class CalendarLists:
         occurrences, events = [], []
         with self.store.connect() as db:
             db.execute('BEGIN')
-            listing = self._owned_list(db, room_id, list_id)
-            response_rows = db.execute("""SELECT r.* FROM calendar_responses r
-                JOIN calendar_events e ON e.id=r.event_id WHERE e.list_id=?
-                AND r.occurrence_date BETWEEN ? AND ?""", (list_id, start.isoformat(), end.isoformat()))
+            if board_id is None:
+                listing = self._owned_list(db, room_id, list_id)
+                scope = 'l.id=? AND l.room_id=?'
+                params = (list_id, room_id)
+                owner = {'list': listing}
+            else:
+                board = self._owned_board(db, room_id, board_id)
+                scope = 'l.board_id=? AND l.room_id=?'
+                params = (board_id, room_id)
+                owner = {'board': board}
+            # Fixed, server-selected SQL predicates; all values remain bound parameters.
+            response_rows = db.execute(f"""SELECT r.* FROM calendar_responses r
+                JOIN calendar_events e ON e.id=r.event_id JOIN calendar_lists l ON l.id=e.list_id
+                WHERE {scope} AND r.occurrence_date BETWEEN ? AND ?""", (*params, start.isoformat(), end.isoformat()))
             marks = {(r['event_id'], r['occurrence_date']): r for r in response_rows}
-            rows = db.execute("""SELECT * FROM calendar_events WHERE list_id=? AND start_date<=?
-                AND (end_date IS NULL OR end_date>=?) AND (recurrence!='once' OR start_date>=?)
-                ORDER BY id""", (list_id, end.isoformat(), start.isoformat(), start.isoformat()))
+            rows = db.execute(f"""SELECT e.* FROM calendar_events e JOIN calendar_lists l ON l.id=e.list_id
+                WHERE {scope} AND e.start_date<=? AND (e.end_date IS NULL OR e.end_date>=?)
+                AND (e.recurrence!='once' OR e.start_date>=?) ORDER BY e.id""",
+                (*params, end.isoformat(), start.isoformat(), start.isoformat()))
             for row in rows:
                 event = _event(row)
                 event['occurrences'] = []
@@ -265,7 +289,7 @@ class CalendarLists:
                 if event['occurrences']:
                     events.append(event)
         occurrences.sort(key=lambda o: (o['date'], o['event_id']))
-        return {'list': listing, 'year': year, 'month': month, 'events': events,
+        return {**owner, 'year': year, 'month': month, 'events': events,
                 'occurrences': occurrences, 'counts': counts}
 
     def set_response(self, room_id, event_id, day, status, actor):

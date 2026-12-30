@@ -98,7 +98,7 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False, beta_mod
     cookie_name = 'uruk_session'
     signup_attempts = deque()
     signup_lock = Lock()
-    app = FastAPI(title='Uruk · Listas compartidas', version='2.2.0', description='API de salas con cuenta, código de invitación y calendario.')
+    app = FastAPI(title='Uruk · Listas compartidas', version='2.2.1', description='API de salas con cuenta, código de invitación y calendario.')
     # Legacy mode is used only by isolated regression tests; the real app always requires a session.
     app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173', 'http://127.0.0.1:5173'],
                        allow_methods=['GET', 'POST', 'PUT'], allow_headers=['Content-Type', 'X-Room-Code'])
@@ -294,6 +294,16 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False, beta_mod
     @app.get('/api/v1/events/{event_id}/history')
     def event_history(event_id: int, current: Room):
         return store.history(current['id'], event_id)
+
+    @app.get('/api/v1/boards/{board_id}/calendar/month')
+    def board_calendar_month(board_id: int, current: Room, year: int = Query(ge=1, le=9999), month: int = Query(ge=1, le=12)):
+        calendar_actor(current)
+        return calendar.month(current['id'], None, year, month, board_id=board_id)
+
+    @app.post('/api/v1/boards/{board_id}/calendar/events', status_code=201)
+    def board_calendar_create_event(board_id: int, body: CalendarEventInput, current: Room):
+        return calendar.create_event(current['id'], None, body.title, body.start_date, body.end_date,
+                                     body.recurrence, body.weekdays, calendar_actor(current), board_id=board_id)
 
     @app.get('/api/v1/boards/{board_id}/calendar-lists')
     def board_calendar_lists(board_id: int, current: Room):

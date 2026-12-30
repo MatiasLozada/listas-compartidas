@@ -200,9 +200,7 @@ function CalendarHistory({ occurrence, title, code, revision }) {
 
 function CalendarView({ board, code, revision, busy, action, refresh }) {
   const [archived, setArchived] = useState(false);
-  const calendarPath = '/boards/' + board.id + '/calendar-lists';
-  const lists = useRemote(calendarPath, code, revision);
-  const [selected, setSelected] = useState(null);
+  const calendarPath = '/boards/' + board.id + '/calendar';
   const [period, setPeriod] = useState(today().slice(0, 7));
   const [tab, setTab] = useState('pending');
   const [filter, setFilter] = useState('all');
@@ -213,9 +211,7 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
   const [endDate, setEndDate] = useState('');
   const [weekdays, setWeekdays] = useState([]);
   const [year, month] = period.split('-').map(Number);
-  const current = lists.data.find(l => l.id === selected);
-  useEffect(() => { if (selected === null && lists.data.length) setSelected(lists.data[0].id); }, [lists.data, selected]);
-  const schedule = useRemote(selected ? '/calendar-lists/' + selected + '/month?year=' + year + '&month=' + month : '', code, revision);
+  const schedule = useRemote(calendarPath + '/month?year=' + year + '&month=' + month, code, revision);
   const counts = schedule.data?.counts || { planned: 0, pending: 0, accepted: 0, rejected: 0 };
   const occurrences = schedule.data?.occurrences || [];
   const visible = occurrences.filter(o => tab === 'pending' ? o.status === 'pending' : o.status !== 'pending' && (filter === 'all' || o.status === filter));
@@ -225,29 +221,17 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
     const d = new Date(year, month - 1 + offset, 15);
     setPeriod(d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')); setHistory(null);
   }
-  function choose(id) {
-    setSelected(id); setHistory(null); setTab('pending');
-  }
   async function respond(o, status) {
     await action(() => api('/calendar-events/' + o.event_id + '/occurrences/' + o.date, { code, method: 'PUT', body: { status } }));
   }
   const eventFor = id => events.find(e => e.id === id);
   if (archived && board.has_legacy_events) return <EventsView board={board} onBack={() => setArchived(false)} {...{code, revision, busy, action, refresh}}/>;
-  return <section className="panel main-panel calendar-view" aria-busy={lists.loading || schedule.loading}>
-    <div className="section-header"><div><p className="eyebrow">TABLERO CALENDARIZADO</p><h2>{board.name}</h2></div><button className="secondary" disabled={busy || lists.loading} onClick={refresh}>Actualizar</button></div>
-    <h3>Listas calendarizadas</h3>
+  return <section className="panel main-panel calendar-view" aria-busy={schedule.loading}>
+    <div className="section-header"><div><p className="eyebrow">TABLERO CALENDARIZADO</p><h2>{board.name}</h2></div><button className="secondary" disabled={busy || schedule.loading} onClick={refresh}>Actualizar</button></div>
     {board.has_legacy_events && <button className="secondary legacy-events-nav" disabled={busy} onClick={() => setArchived(true)}>Eventos anteriores</button>}
     <p className="muted">Programá una sola actividad con varios días de la semana. Las decisiones se registran por fecha y por persona.</p>
-    <Status loading={lists.loading} error={lists.error}/>
-    {!lists.loading && !!lists.data.length && <label>Elegí una lista calendarizada<select value={selected ?? ''} onChange={e => choose(e.target.value ? Number(e.target.value) : null)}><option value="">Seleccionar lista</option>{lists.data.map(l => <option value={l.id} key={l.id}>{l.name}</option>)}</select></label>}
-    <details className="calendar-add-list" open={!lists.data.length && !lists.loading ? true : undefined}><summary>Crear lista calendarizada</summary>
-      <NameForm label="Nombre de la lista calendarizada" busy={busy || lists.loading} onSave={name => action(async () => {
-        const created = await api(calendarPath, { code, method: 'POST', body: { name } }); choose(created.id);
-      })}/>
-    </details>
-    {selected && <div className="calendar-content">
+    <div className="calendar-content">
       <div className="calendar-month-nav" aria-label="Mes de las ocurrencias"><button className="secondary" aria-label="Mes anterior" disabled={busy} onClick={() => shift(-1)}>‹</button><strong>{monthLabel(year, month)}</strong><button className="secondary" aria-label="Mes siguiente" disabled={busy} onClick={() => shift(1)}>›</button></div>
-      <h3>{current?.name || 'Tu lista'}</h3>
       <Status loading={schedule.loading} error={schedule.error}/>
       {!schedule.loading && !schedule.error && <div className="calendar-summary" aria-label="Resumen del mes">
         <div><strong>{counts.planned}</strong><span>Planificados</span></div>
@@ -280,7 +264,7 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
       <details className="calendar-add-event" open={!events.length && !schedule.loading ? true : undefined}><summary>Programar evento</summary>
         <form className="calendar-form task-form" onSubmit={async e => {
           e.preventDefault();
-          if (await action(() => api('/calendar-lists/' + selected + '/events', { code, method: 'POST', body: { title: title.trim(), start_date: startDate, end_date: recurrence === 'once' || !endDate ? null : endDate, recurrence, weekdays: recurrence === 'weekly' ? weekdays : [] } }))) {
+          if (await action(() => api(calendarPath + '/events', { code, method: 'POST', body: { title: title.trim(), start_date: startDate, end_date: recurrence === 'once' || !endDate ? null : endDate, recurrence, weekdays: recurrence === 'weekly' ? weekdays : [] } }))) {
             setTitle(''); setPeriod(startDate.slice(0,7)); setTab('pending'); setHistory(null);
           }
         }}>
@@ -292,7 +276,7 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
           <button disabled={blocked || !title.trim() || !startDate || (recurrence === 'weekly' && !weekdays.length) || (recurrence !== 'once' && endDate && endDate < startDate)}>Guardar evento</button>
         </form>
       </details>
-    </div>}
+    </div>
   </section>;
 }
 

@@ -382,22 +382,21 @@ try {
 
   assert.equal(await first.eval("document.querySelector('.calendar-nav, .events-nav')"), null);
   assert.equal(await first.eval("document.querySelector('.calendar-view')"), null);
-  // Create two distinct calendar boards before adding lists to one.
+  // Calendar boards now open directly on their own schedule, without list setup.
   await setValue(first, '.board-form input', 'Personal');
   await setValue(first, '.board-form select', 'calendarized');
   await click(first, '.board-form button');
   await first.wait("document.querySelector('.calendar-view h2')?.textContent === 'Personal'");
   await idle(first);
-  assert.equal(await first.eval("document.querySelector('.calendar-view select')"), null);
+  assert.equal(await first.eval("document.querySelector('.calendar-add-list, .calendar-view > label select')"), null);
+  assert.equal(await first.eval("!!document.querySelector('.calendar-form')"),true);
   await setValue(first, '.board-form input', 'Salud');
   await setValue(first, '.board-form select', 'calendarized');
   await click(first, '.board-form button');
   await first.wait("document.querySelector('.calendar-view h2')?.textContent === 'Salud'");
   await idle(first);
-  assert.equal(await first.eval("document.querySelector('.calendar-view select')"), null);
-  await setValue(first,'.calendar-add-list .inline-form input','Kinesiología');
-  await first.wait("document.querySelector('.calendar-add-list .inline-form button')?.disabled === false");
-  await click(first,'.calendar-add-list .inline-form button');
+  assert.equal(await first.eval("document.querySelector('.calendar-add-list, .calendar-view > label select')"), null);
+  assert.equal(await first.eval("!!document.querySelector('.calendar-form')"),true);
   await first.wait("document.querySelector('.calendar-form')");
   await idle(first);
   await setValue(first,'.calendar-form input:not([type])','Kine');
@@ -429,34 +428,27 @@ try {
   await screenshot(first,'calendar-movil-390');
   await first.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   pass('Dentro de un tablero calendarizado: Kine lunes/miércoles, ocho planificados, uno aceptado, uno rechazado, seis pendientes, responsive 320 y 390 px');
-  const kineId = await first.eval("document.querySelector('.calendar-view > label select').value");
-  await first.eval("(() => {const details=document.querySelector('.calendar-add-list'); if(!details.open) details.querySelector('summary').click();})()");
-  await setValue(first,'.calendar-add-list .inline-form input','Deporte');
-  await click(first,'.calendar-add-list .inline-form button');
-  await first.wait("document.querySelector('.calendar-view > label select')?.selectedOptions[0]?.textContent === 'Deporte'");
-  await idle(first);
-  assert.deepEqual(await first.eval("[...document.querySelectorAll('.calendar-summary strong')].map(e=>e.textContent)"),['0','0','0','0']);
-  assert.equal(await first.eval("document.querySelectorAll('.calendar-occurrence').length"),0);
+  // Add another event directly to the same board: both activities share its monthly summary.
+  await first.eval("(() => {const details=document.querySelector('.calendar-add-event'); if(!details.open) details.querySelector('summary').click();})()");
   await setValue(first,'.calendar-form input:not([type])','Natación');
   await setValue(first,'.calendar-form select','once');
   await setValue(first,'.calendar-form input[type=date]','2027-01-04');
   await button(first,'Guardar evento');
-  await first.wait("document.querySelector('.calendar-occurrence')?.textContent.includes('Natación')");
+  await first.wait("document.querySelectorAll('.calendar-occurrence').length === 7");
   await idle(first);
-  await setValue(first,'.calendar-view > label select',kineId);
-  await first.wait("document.querySelectorAll('.calendar-occurrence').length === 6");
-  await idle(first);
-  assert.equal(await first.eval("[...document.querySelectorAll('.calendar-occurrence')].every(e=>e.textContent.includes('Kine') && !e.textContent.includes('Natación'))"),true);
-  assert.deepEqual(await first.eval("[...document.querySelectorAll('.calendar-summary strong')].map(e=>e.textContent)"),['8','1','1','6']);
+  assert.equal(await first.eval("[...document.querySelectorAll('.calendar-occurrence')].some(e=>e.textContent.includes('Natación'))"),true);
+  assert.equal(await first.eval("[...document.querySelectorAll('.calendar-occurrence')].some(e=>e.textContent.includes('Kine'))"),true);
+  assert.deepEqual(await first.eval("[...document.querySelectorAll('.calendar-summary strong')].map(e=>e.textContent)"),['9','1','1','7']);
   await button(second,'Actualizar'); await idle(second);
   await button(second,'Personal');
   await second.wait("document.querySelector('.calendar-view h2')?.textContent === 'Personal'"); await idle(second);
-  assert.equal(await second.eval("document.querySelector('.calendar-view select')"),null);
+  assert.equal(await second.eval("document.querySelector('.calendar-add-list, .calendar-view > label select')"),null);
+  assert.deepEqual(await second.eval("[...document.querySelectorAll('.calendar-summary strong')].map(e=>e.textContent)"),['0','0','0','0']);
   await button(second,'Compra semanal');
   await second.wait("document.querySelector('.item-form')"); await idle(second);
   assert.equal(await second.eval("document.querySelector('.calendar-view')"),null);
   await button(second,'Hechos'); await second.wait("document.querySelectorAll('.task').length === 2");
-  pass('Dos listas calendarizadas por tablero, eventos y conteos aislados entre listas y entre tableros; tableros simples intactos');
+  pass('Varios eventos directamente por tablero, contadores conjuntos y aislamiento entre diferentes tableros; tableros simples intactos');
 
 
   const migrated = await newPage();
@@ -509,9 +501,9 @@ try {
   await second.wait("document.querySelectorAll('.task').length === 2");
   await idle(second);
   await button(first, 'Actualizar');
-  await first.wait("document.querySelectorAll('.calendar-occurrence').length === 6");
+  await first.wait("document.querySelectorAll('.calendar-occurrence').length === 7");
   await idle(first);
-  assert.deepEqual(await first.eval("[...document.querySelectorAll('.calendar-summary strong')].map(e=>e.textContent)"),['8','1','1','6']);
+  assert.deepEqual(await first.eval("[...document.querySelectorAll('.calendar-summary strong')].map(e=>e.textContent)"),['9','1','1','7']);
   pass('Error de conexión, reinicio y persistencia de elementos y eventos calendarizados');
 
   await button(first, 'Volver a mis salas');
@@ -526,7 +518,7 @@ try {
   await click(first, '.board-form button');
   await first.wait("document.querySelector('.calendar-view')");
   await idle(first);
-  assert.equal(await first.eval("document.querySelector('.calendar-view select, .legacy-events-nav')"),null);
+  assert.equal(await first.eval("document.querySelector('.calendar-add-list, .calendar-view > label select, .legacy-events-nav')"),null);
   pass('Otra sala no ve tableros ni eventos ajenos');
   // Independent beta database: seed the real owner first in local permissive mode,
   // then bind that existing username by restarting with the beta owner configuration.

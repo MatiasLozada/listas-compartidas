@@ -2,14 +2,14 @@
 
 Aplicación web en español para organizar compras, pendientes y rutinas con familiares y amigos. Inspirada en las antiguas tablillas de arcilla de Uruk. React + Vite, Python + FastAPI y SQLite. Diseño pensado primero para teléfonos; funciona también en escritorio.
 
-## Funciones (2.2)
+## Funciones (2.2.1)
 
 - Registro e inicio de sesión con un usuario único (sin distinguir mayúsculas) y nombre visible que puede repetirse. Contraseñas derivadas con PBKDF2-SHA256, sal individual, tokens de sesión aleatorios almacenados por hash; cookies HttpOnly/SameSite Strict y Secure en HTTPS. Límite de intentos de login y registro.
 - Crear salas con código de invitación, ingresar con la cuenta y recuperar las salas guardadas en **Mis salas**. Se puede copiar o compartir un enlace de invitación: quien lo abre ingresa automáticamente a la sala tras registrarse o iniciar sesión. Compartir el código o enlace solo con personas de confianza; todos los miembros pueden leer y modificar esa sala.
 - En la beta, una cuenta solicita permiso general de creación de salas desde **Mis salas**. El administrador aprueba, rechaza o revoca el permiso desde su panel. Una aprobación permite crear nuevas salas sin repetir la solicitud; la revocación impide nuevas creaciones, pero conserva las salas y pertenencias. Entrar e invitar a una sala existente no requiere permiso de creación. No se comparte ninguna clave privada con usuarios.
 - Tableros simples o con varias listas ordinarias: Pendientes, Hechos e historial por persona, con autor identificado por su usuario.
 - Eventos anteriores (puntuales, diarios, semanales) conservados dentro del tablero especial **Eventos anteriores**, cuando existen, sin alterar sus marcas.
-- **Tableros calendarizados**: crear el tablero con este tipo, añadir una o varias listas calendarizadas dentro de él y, dentro de cada lista, programar una actividad una sola vez, diariamente o en varios días de la semana; fechas inicial y final opcional para recurrentes. Marcar cada ocurrencia aceptada, rechazada o pendiente y consultar su historial.
+- **Tableros calendarizados**: crear el tablero con este tipo y programar directamente una actividad una sola vez, diariamente o en varios días de la semana; fechas inicial y final opcional para recurrentes. Marcar cada ocurrencia aceptada, rechazada o pendiente y consultar su historial.
 - Resumen mensual de planificados, aceptados, rechazados y pendientes; en Hechos, filtrar aceptados/rechazados. Si un evento se repite lunes y miércoles, basta una definición de la actividad. Un mismo cambio repetido es idempotente.
 
 Los nombres de las marcas de versiones anteriores se conservan, pero se indican como anteriores y no verificados. No se asignan retroactivamente a cuentas. La identidad local se conserva con un identificador numérico y un username inmutable. No se implementó recuperación de contraseña ni vinculación con Google todavía; conservar la contraseña. La futura integración puede añadir identidad externa, identificadores de eventos, horas y zonas horarias sin reemplazar las cuentas o recurrencias existentes.
@@ -33,7 +33,7 @@ Compilar con npm run build dentro de frontend. LISTAS_DB permite seleccionar otr
 
 ## Datos y migraciones
 
-El esquema v6 añade el administrador y las solicitudes/permisos de creación de salas de forma aditiva. El esquema v5 añade la relación tablero → lista calendarizada y conserva las cuentas, sesiones, salas, eventos, respuestas e historial del esquema v4. Las listas calendarizadas de la versión 2.0 aparecen dentro de tableros del mismo nombre; no se cambian sus identificadores. Antes de migrar una base v3, v4 o v5, verificar una copia consistente sin modificar el origen:
+El esquema v6 añade el administrador y las solicitudes/permisos de creación de salas de forma aditiva. El esquema v5 añade la relación tablero → lista calendarizada y conserva las cuentas, sesiones, salas, eventos, respuestas e historial del esquema v4. Las listas calendarizadas anteriores se conservan internamente sin modificar sus identificadores: la interfaz 2.2.1 muestra todos sus eventos juntos en el calendario del tablero, sin crear o elegir otra lista. Antes de migrar una base v3, v4 o v5, verificar una copia consistente sin modificar el origen:
 
     python -m backend.verify_uruk_migration --source backend/data/listas.sqlite3
 
@@ -62,7 +62,9 @@ Ruta base /api/v1. Las rutas de cuenta establecen cookie de sesión; recursos de
 | GET/POST | /events | Eventos anteriores |
 | PUT | /events/{id}/occurrences/{date} | completed |
 | GET | /events/{id}/history | Historial |
-| GET/POST | /boards/{id}/calendar-lists | Listas del tablero calendarizado |
+| GET | /boards/{id}/calendar/month?year=2027&month=1 | Calendario y totales de todos los eventos del tablero |
+| POST | /boards/{id}/calendar/events | Programar directamente en el tablero |
+| GET/POST | /boards/{id}/calendar-lists | API de compatibilidad; no usado por la interfaz |
 | GET/POST | /calendar-lists | Compatibilidad con Uruk 2.0; no usado por la interfaz |
 | POST | /calendar-lists/{id}/events | title, start_date, end_date, recurrence, weekdays (lunes=0) |
 | GET | /calendar-lists/{id}/month?year=2027&month=1 | Ocurrencias y contadores mensuales |
