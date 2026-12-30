@@ -671,3 +671,10 @@ button.reject, button.danger { color: #933b2b; background: #fff4f1; border-color
 .admin-request .permission-actions { margin-top:10px; }
 .admin-request .reject-button { color:#8b3e2d; border-color:#e6bcb2; }
 @media(min-width:760px){ .admin-requests { grid-template-columns:repeat(2,minmax(0,1fr)); } .admin-controls button { flex:0 1 auto; } }
+
+.room-rename-control { margin: -2px 0 14px; }
+.rename-toggle { margin: 8px 0; max-width: 100%; }
+.rename-form { display: grid; gap: 8px; margin: 8px 0 14px; min-width: 0; }
+.rename-room { max-width: 480px; }
+.rename-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.rename-actions button { flex: 1 1 auto; }

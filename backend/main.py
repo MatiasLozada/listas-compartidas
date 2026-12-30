@@ -98,7 +98,7 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False, beta_mod
     cookie_name = 'uruk_session'
     signup_attempts = deque()
     signup_lock = Lock()
-    app = FastAPI(title='Uruk · Listas compartidas', version='2.2.1', description='API de salas con cuenta, código de invitación y calendario.')
+    app = FastAPI(title='Uruk · Listas compartidas', version='2.3.0', description='API de salas con cuenta, código de invitación y calendario.')
     # Legacy mode is used only by isolated regression tests; the real app always requires a session.
     app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173', 'http://127.0.0.1:5173'],
                        allow_methods=['GET', 'POST', 'PUT'], allow_headers=['Content-Type', 'X-Room-Code'])
@@ -229,6 +229,18 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False, beta_mod
     @app.get('/api/v1/room')
     def current_room(current: Room):
         return {k: v for k, v in current.items() if k != '__account'}
+
+    @app.get('/api/v1/room/permissions')
+    def room_permissions(current: Room):
+        return permissions.room_permissions(authenticated_id(current.get('__account')), current['id'])
+
+    @app.put('/api/v1/room/name')
+    def rename_room(body: NameInput, current: Room):
+        return permissions.rename_room(authenticated_id(current.get('__account')), current['id'], body.name)
+
+    @app.put('/api/v1/boards/{board_id}/name')
+    def rename_board(board_id: int, body: NameInput, current: Room):
+        return permissions.rename_board(authenticated_id(current.get('__account')), current['id'], board_id, body.name)
 
     @app.get('/api/v1/boards')
     def boards(current: Room):

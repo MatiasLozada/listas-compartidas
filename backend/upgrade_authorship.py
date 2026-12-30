@@ -1,4 +1,4 @@
-"""Verify v6 on an isolated backup, optionally upgrade a stopped local v2 database."""
+"""Verify v7 on an isolated backup, optionally upgrade a stopped local v2 database."""
 import argparse
 import json
 import sqlite3
@@ -23,7 +23,7 @@ def snapshot(path, columns=None):
 
 def assert_upgraded(path, cols, before):
     version, _, rows = snapshot(path, cols)
-    assert version == 6
+    assert version == 7
     ids = {r[0] for r in before['boards']}
     rows['boards'] = [r for r in rows['boards'] if r[0] in ids]
     assert rows == before
@@ -36,8 +36,8 @@ def verify_then_upgrade(path, apply=False, port=8000):
     if apply: require_stopped(port)
     folder=path.parent/'backups' if apply else Path(__file__).resolve().parents[1]/'.test-data'
     folder.mkdir(exist_ok=True)
-    original=folder/('verified-pre-v6-'+uuid4().hex+'.sqlite3')
-    candidate=folder/('candidate-v6-'+uuid4().hex+'.sqlite3') if not apply else Path(__file__).resolve().parents[1]/'.test-data'/('candidate-v6-'+uuid4().hex+'.sqlite3')
+    original=folder/('verified-pre-v7-'+uuid4().hex+'.sqlite3')
+    candidate=folder/('candidate-v7-'+uuid4().hex+'.sqlite3') if not apply else Path(__file__).resolve().parents[1]/'.test-data'/('candidate-v7-'+uuid4().hex+'.sqlite3')
     backup(path,original)
     version,cols,before=snapshot(original)
     if version != 2: raise RuntimeError('Only a v2 source may be upgraded here.')
@@ -54,7 +54,7 @@ def verify_then_upgrade(path, apply=False, port=8000):
         actual=Store(path)
         assert_upgraded(path,cols,before)
         assert actual.migration_backup and snapshot(actual.migration_backup,cols)==(2,cols,before)
-    return {'source_version':version,'verified_version':6,'live_upgraded':apply,
+    return {'source_version':version,'verified_version':7,'live_upgraded':apply,
             'counts_preserved':{t:len(rows) for t,rows in before.items()},
             'integrity_check':'ok','foreign_key_errors':0,'old_authors_unknown':True,
             'backup':str(original),'candidate':str(candidate)}

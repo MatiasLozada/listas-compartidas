@@ -133,4 +133,39 @@ class CreationPermissions:
             room = self.store._create_room(db, name)
             db.execute("INSERT INTO room_memberships(user_id,room_id,joined_at) VALUES (?,?,?)",
                        (user_id, room["id"], int(time.time())))
+            db.execute("INSERT INTO room_owners(room_id,user_id) VALUES (?,?)", (room["id"],user_id))
             return room
+
+
+    @staticmethod
+    def _can_rename(db, user_id, room_id):
+        # Even the globally configured beta administrator must be a member.
+        return db.execute("""SELECT 1 FROM room_memberships m
+            WHERE m.user_id=? AND m.room_id=? AND (
+                EXISTS (SELECT 1 FROM room_owners o WHERE o.room_id=m.room_id AND o.user_id=m.user_id)
+                OR EXISTS (SELECT 1 FROM beta_admin a WHERE a.user_id=m.user_id)
+            )""", (user_id, room_id)).fetchone() is not None
+
+    def room_permissions(self, user_id, room_id):
+        with self.store.connect() as db:
+            return {"can_rename": self._can_rename(db, user_id, room_id)}
+
+    def rename_room(self, user_id, room_id, name):
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not self._can_rename(db, user_id, room_id):
+                raise DomainError("Solo el propietario de la sala o el administrador miembro pueden editar nombres.", 403)
+            db.execute("UPDATE rooms SET name=? WHERE id=?", (name, room_id))
+            return dict(db.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone())
+
+    def rename_board(self, user_id, room_id, board_id, name):
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not self._can_rename(db, user_id, room_id):
+                raise DomainError("Solo el propietario de la sala o el administrador miembro pueden editar nombres.", 403)
+            b = self.store.owned(db, 'boards', board_id, room_id)
+            db.execute("UPDATE boards SET name=? WHERE id=? AND room_id=?", (name, board_id, room_id))
+            if b['kind'] == 'simple':
+                # A simple board's automatically created list shares its title.
+                db.execute("UPDATE lists SET name=? WHERE board_id=?", (name, board_id))
+            return self.store.owned(db, 'boards', board_id, room_id)

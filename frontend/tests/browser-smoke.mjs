@@ -327,6 +327,39 @@ try {
   assert.equal(await second.eval("document.querySelector('[data-tab=pending]').getAttribute('aria-selected')"), 'true');
   pass('Sala compartida con dos cuentas Matías de distinto usuario y pestañas navegables con teclado');
 
+  // Room owner can rename; another member cannot see management controls.
+  await first.wait("document.querySelector('.room-rename-control .rename-toggle')");
+  assert.equal(await second.eval("document.querySelector('.rename-toggle')"),null);
+  await click(first,'.room-rename-control .rename-toggle');
+  await setValue(first,'.rename-room input','Sala renombrada');
+  await click(first,'.rename-room button:first-child');
+  await first.wait("document.querySelector('.room-header h1')?.textContent === 'Sala renombrada'");
+  await idle(first);
+  assert.equal(await first.eval("document.querySelector('.invite code').textContent"),code);
+  await button(second,'Actualizar');
+  await second.wait("document.querySelector('.room-header h1')?.textContent === 'Sala renombrada'");
+  await idle(second);
+  await click(first,'.room-rename-control .rename-toggle');
+  await setValue(first,'.rename-room input','Prueba compartida');
+  await click(first,'.rename-room button:first-child');
+  await first.wait("document.querySelector('.room-header h1')?.textContent === 'Prueba compartida'");
+  await idle(first);
+  await click(first,'aside .rename-toggle');
+  await setValue(first,'.rename-board input','Compra editada');
+  await click(first,'.rename-board button:first-child');
+  await first.wait("document.querySelector('.main-panel h2')?.textContent === 'Compra editada'");
+  await idle(first);
+  await click(first,'aside .rename-toggle');
+  await setValue(first,'.rename-board input','Compra semanal');
+  await click(first,'.rename-board button:first-child');
+  await first.wait("document.querySelector('.main-panel h2')?.textContent === 'Compra semanal'");
+  await idle(first);
+  await button(second,'Actualizar');
+  await idle(second);
+  assert.equal(await second.eval("document.querySelector('.rename-toggle')"),null);
+  pass('Propietario edita nombres de sala y tablero, códigos/contenido preservados, invitado no puede editar');
+
+
   // Shareable fragments must retain the invitation through account registration/login.
   const link = await first.eval("document.querySelector('.invite-link-details input').value");
   assert.equal(new URL(link).hash, '#invite=' + code);

@@ -24,5 +24,9 @@ def create_production_app():
         response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         if request.url.path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store'
+        elif 'text/html' in response.headers.get('Content-Type', ''):
+            # Always revalidate the app shell so reloads receive the latest
+            # fingerprinted JS after a deployment instead of stale UI.
+            response.headers['Cache-Control'] = 'no-cache, must-revalidate'
         return response
     return app

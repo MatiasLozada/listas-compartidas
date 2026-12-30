@@ -114,6 +114,80 @@ class BetaTest(unittest.TestCase):
         self.assertEqual(persisted.permission(self.guest["id"])["status"], "revoked")
         self.assertEqual(self.call(owner, "PUT", decision, {"status":"approved"})[0], 200)
 
+    def test_room_owner_rename_permissions_and_persistence(self):
+        self.start()
+        owner, guest, anon = [build_opener(HTTPCookieProcessor(CookieJar())) for _ in range(3)]
+        for c,u in ((owner,'matias'),(guest,'guest')):
+            self.assertEqual(self.call(c,'POST','/auth/login',{'username':u,'password':PASSWORD})[0],200)
+        self.assertEqual(self.call(guest,'POST','/auth/creation-request')[0],200)
+        self.assertEqual(self.call(owner,'PUT','/admin/creation-requests/'+str(self.guest['id']),{'status':'approved'})[0],200)
+        status,r=self.call(guest,'POST','/rooms',{'name':'Sala original'})
+        self.assertEqual(status,201)
+        code=r['code']
+        self.assertEqual(self.call(guest,'GET','/room/permissions',code=code)[1],{'can_rename':True})
+        self.assertEqual(self.call(owner,'PUT','/room/name',{'name':'No'},code)[0],403)
+        self.assertEqual(self.call(anon,'PUT','/room/name',{'name':'No'},code)[0],401)
+        self.assertEqual(self.call(guest,'PUT','/room/name',{'name':'   '},code)[0],422)
+        status,renamed=self.call(guest,'PUT','/room/name',{'name':'Sala editada'},code)
+        self.assertEqual(status,200)
+        self.assertEqual((renamed['id'],renamed['code']),(r['id'],code))
+        self.assertEqual(self.call(guest,'GET','/auth/rooms')[1],[renamed])
+        for kind in ['simple','multiple','calendarized']:
+            status,b=self.call(guest,'POST','/boards',{'name':'Original '+kind,'kind':kind},code)
+            self.assertEqual(status,201)
+            if kind=='simple':
+                status,item=self.call(guest,'POST','/lists/'+str(b['list_id'])+'/items',{'title':'Leche'},code)
+                self.assertEqual(status,201)
+            if kind=='multiple':
+                status,l=self.call(guest,'POST','/boards/'+str(b['id'])+'/lists',{'name':'Lista conservada'},code)
+                self.assertEqual(status,201)
+            if kind=='calendarized':
+                self.assertEqual(self.call(guest,'POST','/boards/'+str(b['id'])+'/calendar/events',
+                    {'title':'Kine','start_date':'2027-01-04','recurrence':'once'},code)[0],201)
+            status,result=self.call(guest,'PUT','/boards/'+str(b['id'])+'/name',{'name':'Editado '+kind},code)
+            self.assertEqual(status,200)
+            self.assertEqual((result['id'], result['kind'], result['list_id']),(b['id'],kind,b['list_id']))
+            if kind=='simple':
+                self.assertEqual(self.call(guest,'GET','/boards/'+str(b['id'])+'/lists',code=code)[1][0]['name'],'Editado simple')
+                self.assertEqual(self.call(guest,'GET','/lists/'+str(b['list_id'])+'/items',code=code)[1][0]['id'],item['id'])
+            if kind=='multiple':
+                self.assertEqual(self.call(guest,'GET','/boards/'+str(b['id'])+'/lists',code=code)[1],[l])
+            if kind=='calendarized':
+                self.assertEqual(self.call(guest,'GET','/boards/'+str(b['id'])+'/calendar/month?year=2027&month=1',code=code)[1]['counts']['planned'],1)
+        # Administrator cannot edit another room before joining but can thereafter.
+        self.assertEqual(self.call(owner,'POST','/rooms/join',{'code':code})[0],200)
+        self.assertEqual(self.call(owner,'GET','/room/permissions',code=code)[1],{'can_rename':True})
+        self.assertEqual(self.call(owner,'PUT','/room/name',{'name':'Nombre final'},code)[0],200)
+        # Legacy room lacks a recorded owner; ordinary members are not promoted.
+        old_code=self.room['code']
+        self.assertEqual(self.call(guest,'POST','/rooms/join',{'code':old_code})[0],200)
+        self.assertEqual(self.call(guest,'GET','/room/permissions',code=old_code)[1],{'can_rename':False})
+        self.assertEqual(self.call(guest,'PUT','/room/name',{'name':'No'},old_code)[0],403)
+        self.assertEqual(self.call(owner,'POST','/rooms/join',{'code':old_code})[0],200)
+        self.assertEqual(self.call(owner,'PUT','/room/name',{'name':'Anterior editada'},old_code)[0],200)
+        self.assertEqual(self.call(guest,'PUT','/boards/'+str(b['id'])+'/name',{'name':'No'},old_code)[0],403)
+        with Store(self.db).connect() as db:
+            self.assertEqual(db.execute('SELECT user_id FROM room_owners WHERE room_id=?',(r['id'],)).fetchone()[0],self.guest['id'])
+            self.assertEqual(db.execute('SELECT name FROM rooms WHERE id=?',(r['id'],)).fetchone()[0],'Nombre final')
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(),[])
+
+    def test_v6_migration_preserves_existing_data_and_unknown_ownership(self):
+        old_path=Path(self.temp.name)/'v6.sqlite3'
+        with patch('backend.migrations.migrate_room_owners'):
+            prior=Store(old_path)
+        u=Identity(prior).register('legacy','test password 123','Legacy')['user']
+        r=prior.create_room('Sala antigua')
+        Identity(prior).join_room(u['id'],r['id'])
+        prior.create_board(r['id'],'Compras','simple')
+        before=snapshot(old_path)
+        self.assertEqual(before[0],6)
+        upgraded=Store(old_path)
+        self.assertEqual(snapshot(upgraded.migration_backup),before)
+        self.assertEqual(snapshot(old_path,before[1],before[2]),(7,*before[1:]))
+        with upgraded.connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM room_owners').fetchone()[0],0)
+        self.assertFalse(CreationPermissions(upgraded).room_permissions(u['id'],r['id'])['can_rename'])
+
     def test_admin_fail_closed_and_claim_prevention(self):
         with self.assertRaisesRegex(RuntimeError, "differs"):
             create_app(self.db, beta_mode=True, admin_username="guest")
@@ -133,7 +207,7 @@ class BetaTest(unittest.TestCase):
 
     def test_v5_copy_and_backup_preserve_rows(self):
         other = Path(self.temp.name) / "v5.sqlite3"
-        with patch("backend.migrations.migrate_beta"):
+        with patch("backend.migrations.migrate_beta"), patch("backend.migrations.migrate_room_owners"):
             old = Store(other)
         account = Identity(old).register("previous", PASSWORD, "Previous")
         room = old.create_room("Previous")
@@ -143,10 +217,10 @@ class BetaTest(unittest.TestCase):
         upgraded = Store(other)
         self.assertEqual(snapshot(upgraded.migration_backup), before)
         after = snapshot(other, before[1], before[2])
-        self.assertEqual(after, (6, *before[1:]))
+        self.assertEqual(after, (7, *before[1:]))
         self.assertEqual(Identity(upgraded).authenticate(account["token"]), account["user"])
         self.assertEqual(Identity(upgraded).memberships(account["user"]["id"]), [room])
-        self.assertIn(".pre-v6-", upgraded.migration_backup.name)
+        self.assertIn(".pre-v7-", upgraded.migration_backup.name)
         self.assertIsNone(Store(other).migration_backup)
 
 if __name__ == "__main__":

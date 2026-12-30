@@ -280,14 +280,41 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
   </section>;
 }
 
-function Workspace({ room, actor, leave }) {
+function RenameControl({ kind, name, busy, onSave }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(name);
+  const label = 'Editar nombre ' + (kind === 'room' ? 'de sala' : 'del tablero');
+  if (!editing) return <button className="secondary rename-toggle" type="button" disabled={busy} onClick={() => {setValue(name);setEditing(true);}}>{label}</button>;
+  return <form className={'rename-form rename-' + kind} onSubmit={async e => {
+    e.preventDefault();
+    if (value.trim() && await onSave(value.trim())) setEditing(false);
+  }}>
+    <label>{kind === 'room' ? 'Nuevo nombre de la sala' : 'Nuevo nombre del tablero'}<input required maxLength={100} value={value} onChange={e => setValue(e.target.value)} disabled={busy}/></label>
+    <div className="rename-actions"><button disabled={busy || !value.trim() || value.trim() === name}>Guardar nombre</button><button className="secondary" type="button" disabled={busy} onClick={() => setEditing(false)}>Cancelar</button></div>
+  </form>;
+}
+
+function Workspace({ room, actor, leave, onRoomRename }) {
   const [board, setBoard] = useState(null);
   const [list, setList] = useState(null);
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const roomInfo = useRemote('/room', room.code, revision);
+  const roomPermission = useRemote('/room/permissions', room.code, 0);
+  const canRename = roomPermission.data?.can_rename === true;
+  const roomName = roomInfo.data?.name || room.name;
   const boards = useRemote('/boards', room.code, revision);
   const lists = useRemote(board?.kind === 'multiple' ? '/boards/' + board.id + '/lists' : '', room.code, revision);
+  useEffect(() => {
+    if (!boards.loading && board?.id) {
+      const updated = boards.data.find(b => b.id === board.id);
+      if (updated && updated.name !== board.name) {
+        setBoard(updated);
+        if (updated.kind === 'simple') setList({ id: updated.list_id, name: updated.name });
+      }
+    }
+  }, [boards.data, boards.loading, board?.id, board?.name]);
   const refresh = () => setRevision(v => v + 1);
   const [copied, setCopied] = useState('');
   const [showLink, setShowLink] = useState(false);
@@ -319,7 +346,11 @@ function Workspace({ room, actor, leave }) {
   }
   const props = { code: room.code, revision, busy, action, refresh };
   return <>
-    <header className="room-header"><div><p className="eyebrow">TU ESPACIO COMPARTIDO</p><h1>{room.name}</h1><p className="muted">Estás usando esta sala como <strong>{actor}</strong>.</p></div><button className="secondary" disabled={busy} onClick={leave}>Volver a mis salas</button></header>
+    <header className="room-header"><div><p className="eyebrow">TU ESPACIO COMPARTIDO</p><h1>{roomName}</h1><p className="muted">Estás usando esta sala como <strong>{actor}</strong>.</p></div><button className="secondary" disabled={busy} onClick={leave}>Volver a mis salas</button></header>
+    {canRename && <div className="room-rename-control"><RenameControl kind="room" name={roomName} busy={busy} onSave={name => action(async () => {
+      const updated = await api('/room/name', { code: room.code, method: 'PUT', body: { name } });
+      onRoomRename(updated);
+    })}/></div>}
     <section className="invite"><div><strong>Invitá a esta sala</strong><p>Compartí el enlace o el código con personas de confianza.</p></div><div className="invite-actions"><code aria-label="Código de invitación">{room.code}</code><button className="secondary" onClick={() => copyInvitation('code')}>{copied === 'code' ? 'Código copiado' : 'Copiar código'}</button><button className="secondary" onClick={() => copyInvitation('link')}>{copied === 'link' ? 'Enlace copiado' : 'Copiar enlace'}</button>{typeof navigator.share === 'function' && <button className="secondary" onClick={shareInvitation}>Compartir enlace</button>}</div>
       <details className="invite-link-details" open={showLink} onToggle={e => setShowLink(e.currentTarget.open)}><summary>Ver enlace de invitación</summary><label>Enlace de invitación<input readOnly value={link} onFocus={e => e.target.select()}/></label></details>
     </section>
@@ -330,6 +361,11 @@ function Workspace({ room, actor, leave }) {
         <Status loading={boards.loading} error={boards.error}/>
         <nav aria-label="Tableros">{boards.data.map(b => <button key={b.id} disabled={busy} className={'nav-item ' + (board?.id === b.id ? 'selected' : '')}
           aria-pressed={board?.id === b.id} onClick={() => selectBoard(b)}>{b.name}<small>{b.kind === 'simple' ? 'Una lista' : b.kind === 'calendarized' ? 'Calendarizado' : 'Varias listas'}</small></button>)}</nav>
+        {canRename && board && <RenameControl key={board.id} kind="board" name={board.name} busy={busy} onSave={name => action(async () => {
+          const updated = await api('/boards/' + board.id + '/name', { code: room.code, method: 'PUT', body: { name } });
+          setBoard(updated);
+          if (updated.kind === 'simple') setList({ id: updated.list_id, name: updated.name });
+        })}/>}
         {!boards.loading && !boards.error && !boards.data.length && <p className="muted">Creá tu primer tablero.</p>}
         {<BoardForm busy={busy || boards.loading} onSave={body => action(async () => {
           const b = await api('/boards', { code: room.code, method: 'POST', body }); selectBoard(b);
@@ -494,7 +530,7 @@ function App() {
     const controller = new AbortController();
     api('/auth/rooms', { signal: controller.signal }).then(setRooms).catch(e => { if (e.name !== 'AbortError') setError(e.message); });
     return () => controller.abort();
-  }, [user, room?.id]);
+  }, [user, room?.id, room?.name]);
   useEffect(() => {
     if (checking || !user || !invitation || busy) return;
     const attempt = user.id + ':' + invitation;
@@ -529,7 +565,7 @@ function App() {
   const label = user ? user.display_name + ' (@' + user.username + ')' : '';
   return <div className="shell">
     <div className="brand"><span aria-hidden="true">✓</span> Uruk</div>
-    {room && user ? <Workspace key={room.id} room={room} actor={label} leave={() => { setRoom(null); setError(''); setCode(''); }}/> : <>
+    {room && user ? <Workspace key={room.id} room={room} actor={label} onRoomRename={setRoom} leave={() => { setRoom(null); setError(''); setCode(''); }}/> : <>
       <header className="hero"><p className="eyebrow">MENOS MENSAJES. MÁS HECHO.</p><h1 className="hero-tagline">Pequeñas tareas en un espacio en común.</h1><p>Organizá proyectos, pendientes y rutinas con las personas que quieras.</p></header>
       {invitation && <section className="panel invitation-notice" aria-label="Invitación a una sala">
         <strong>¡Te invitaron a una sala!</strong><p>{user ? (busy ? 'Ingresando a la sala…' : 'Podés volver a intentar ingresar con este enlace.') : 'Creá tu cuenta o iniciá sesión y entrarás automáticamente a la sala.'}</p>

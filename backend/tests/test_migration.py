@@ -102,7 +102,7 @@ class MigrationTest(unittest.TestCase):
 
     def test_v2_to_v3_preserves_existing_items_and_events(self):
         # Produce actual v2 schema (same migration path, skipping only v3).
-        with patch('backend.migrations.migrate_authorship'), patch('backend.migrations.migrate_uruk'), patch('backend.migrations.migrate_board_hierarchy'), patch('backend.migrations.migrate_beta'):
+        with patch('backend.migrations.migrate_authorship'), patch('backend.migrations.migrate_uruk'), patch('backend.migrations.migrate_board_hierarchy'), patch('backend.migrations.migrate_beta'), patch('backend.migrations.migrate_room_owners'):
             Store(self.path)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT INTO items(id,list_id,title,created_at,completed_at) VALUES(1,5,'Pan','2026-12-24T10:00:00+00:00','2026-12-24T11:00:00+00:00')")
@@ -113,7 +113,7 @@ class MigrationTest(unittest.TestCase):
         with store.connect() as db:
             for table, rows in before.items():
                 self.assertEqual([tuple(r)[:len(rows[0])] for r in db.execute('SELECT * FROM '+table+' ORDER BY rowid')], rows)
-            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 6)
+            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 7)
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
         self.assertIsNone(store.items(1,5)[0]['created_by'])
         self.assertIsNone(store.items(1,5)[0]['completed_by'])
