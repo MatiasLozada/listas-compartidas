@@ -938,3 +938,23 @@ details[open] > summary::after { transform:rotate(180deg); }
 @media(prefers-reduced-motion:reduce) {
   .item-swipe-content { transition:none; }
 }
+
+/* Item editing stays within the selected card; mobile controls are generous. */
+.item-actions { display:flex; align-items:center; flex-wrap:wrap; gap:2px 10px; }
+.item-actions .text-button { padding-inline:4px; min-height:44px; }
+.item-actions .item-delete { color:#a03636; margin-left:auto; }
+.item-edit-form,.item-delete-confirm { margin:0 10px 10px; padding:12px; border:1px solid var(--line,#dce3df); border-radius:9px; background:var(--surface,#fff); }
+.item-edit-form { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
+.item-edit-form label { min-width:0; }
+.item-edit-form .edit-title,.item-edit-form .edit-controls { grid-column:1/-1; }
+.item-edit-form input,.item-edit-form select { width:100%; min-width:0; min-height:44px; }
+.edit-controls { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; }
+.edit-controls button { min-height:44px; flex:1 1 108px; }
+.item-delete-confirm p { margin:0 0 10px; overflow-wrap:anywhere; }
+.danger-button { background:#a03636; color:white; border-color:#a03636; }
+.danger-button:hover:not(:disabled) { background:#8a2727; }
+@media (max-width:480px) {
+  .item-actions { gap:2px 6px; }
+  .item-actions .text-button { min-height:44px !important; }
+  .item-edit-form input,.item-edit-form select { font-size:1rem; }
+}

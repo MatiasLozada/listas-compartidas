@@ -23,7 +23,7 @@ def snapshot(path, columns=None):
 
 def assert_upgraded(path, cols, before):
     version, _, rows = snapshot(path, cols)
-    assert version == 8
+    assert version == 9
     ids = {r[0] for r in before['boards']}
     rows['boards'] = [r for r in rows['boards'] if r[0] in ids]
     assert rows == before

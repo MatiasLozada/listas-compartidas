@@ -440,6 +440,52 @@ try {
   assert.equal(await second.eval("document.querySelector('[data-tab=pending]').getAttribute('aria-selected')"), 'true');
   pass('Sala compartida con dos cuentas Matías de distinto usuario y pestañas navegables con teclado');
 
+  // Edit a completed item from a different member and verify cancellation,
+  // history, responsive form, and shared deletion without touching other tasks.
+  await setValue(second, '.item-form input[name=title]', 'Prueba de edicion');
+  await button(second,'Agregar elemento');
+  await second.wait("document.querySelector('.task-check span')?.textContent==='Prueba de edicion'");
+  await idle(second);
+  await click(second,'.task input');
+  await second.wait("!document.querySelector('.task')");
+  await idle(second);
+  await button(second,'Hechos');
+  await second.wait("document.querySelectorAll('.task').length===3");
+  await second.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
+  await click(second,'.task:nth-child(3) .item-actions button:nth-child(2)');
+  await second.wait("document.querySelector('.item-edit-form')");
+  assert.equal(await second.eval("document.querySelector('[name=edit-title]').value"),'Prueba de edicion');
+  await setValue(second,'[name=edit-title]','Prueba editada');
+  await setValue(second,'[name=edit-quantity]','2');
+  await setValue(second,'[name=edit-unit]','Un');
+  assert.equal(await second.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
+  await screenshot(second,'editar-tarea-320');
+  await click(second,'.item-edit-form button[type=submit]');
+  await second.wait("document.querySelector('.task:nth-child(3) .task-check span')?.textContent==='Prueba editada'");
+  await idle(second);
+  assert.equal(await second.eval("document.querySelector('.task:nth-child(3) input').checked"),true);
+  assert.equal(await second.eval("document.querySelector('.task:nth-child(3) .item-quantity').textContent"),'2 Un');
+  await click(second,'.task:nth-child(3) .item-actions button:first-child');
+  await second.wait("document.querySelector('.item-history-inline .history')?.textContent.includes('Tarea editada') && document.querySelector('.item-history-inline .history')?.textContent.includes('@matias-b')");
+  await button(first,'Actualizar'); await idle(first);
+  if(await first.eval("!!document.querySelector('[data-tab=done]')")) await button(first,'Hechos');
+  await first.wait("document.querySelectorAll('.task').length===3 && [...document.querySelectorAll('.task-check span')].some(e=>e.textContent==='Prueba editada')");
+  await click(second,'.task:nth-child(3) .item-delete');
+  await click(second,'.item-delete-confirm .secondary');
+  assert.equal(await second.eval("document.querySelectorAll('.task').length"),3);
+  await click(second,'.task:nth-child(3) .item-delete');
+  assert.equal(await second.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
+  await screenshot(second,'confirmar-eliminar-320');
+  await click(second,'.item-delete-confirm .danger-button');
+  await second.wait("document.querySelectorAll('.task').length===2");
+  await idle(second);
+  assert.equal(await second.eval("document.querySelector('.task-check span').textContent"),'Pan');
+  await second.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+  await button(first,'Actualizar'); await idle(first);
+  if(await first.eval("!!document.querySelector('[data-tab=done]')")) await button(first,'Hechos');
+  await first.wait("document.querySelectorAll('.task').length===2 && document.querySelector('.task-check span')?.textContent==='Pan'");
+  pass('Edicion de tarea hecha en movil: titulo, cantidad, unidad, historial compartido, cancelar y confirmar borrado; otro miembro ve la lista actualizada');
+
   // Room owner can rename; another member cannot see management controls.
   await first.wait("document.querySelector('.room-rename-control .rename-toggle')");
   assert.equal(await second.eval("document.querySelector('.rename-toggle')"),null);

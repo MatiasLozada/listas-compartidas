@@ -232,6 +232,38 @@ class APITest(unittest.TestCase):
         self.assertEqual([(e['event_type'], e['quantity'], e['unit']) for e in events],
                          [('completion', 1250.5, 'Gr'), ('updated', 1250.5, 'Gr'), ('created', 1.25, 'Kg')])
 
+    def test_edit_and_soft_delete_preserve_history_and_room_scope(self):
+        path = '/lists/' + str(self.list['id']) + '/items'
+        _, item = self.request(path, 'POST', {'title': 'Pan', 'quantity': 2, 'unit': 'Un', 'actor': 'Ana'}, self.code)
+        base = '/items/' + str(item['id'])
+        other = self.request('/rooms', 'POST', {'name': 'Otra sala'})[1]['code']
+        for method, body in [('PATCH', {'title':'Intruso'}), ('DELETE', None)]:
+            self.assertEqual(self.request(base, method, body, other)[0], 404)
+            self.assertEqual(self.request(base, method, body)[0], 401)
+        _, completed = self.request(base + '/completion', 'PUT', {'completed': True, 'actor':'Ana'}, self.code)
+        for invalid in [{'title': ' '}, {'title': None}, {'quantity': 1.5, 'unit': 'Un'}]:
+            self.assertEqual(self.request(base, 'PATCH', invalid, self.code)[0], 422)
+        status, updated = self.request(base, 'PATCH', {'title': '  Pan integral  ', 'quantity': 0.5, 'unit': 'Kg', 'actor':'Beto'}, self.code)
+        self.assertEqual(status, 200)
+        self.assertEqual((updated['title'], updated['quantity'], updated['unit']), ('Pan integral', 0.5, 'Kg'))
+        self.assertEqual(updated['completed_at'], completed['completed_at'])
+        self.assertEqual(updated['created_at'], item['created_at'])
+        self.assertEqual(updated['created_by'], 'Ana')
+        self.assertEqual(self.request(base, 'PATCH', {'title':'Pan integral'}, self.code)[0], 200)
+        history = self.request(base + '/history', code=self.code)[1]
+        self.assertEqual([(h['event_type'], h['title']) for h in history], [('updated','Pan integral'), ('completion','Pan'), ('created','Pan')])
+        self.assertEqual(history[0]['actor'], 'Beto')
+        self.assertEqual(self.request(base, 'DELETE', code=self.code)[0], 200)
+        self.assertEqual(self.request(base, 'DELETE', code=self.code)[0], 200)
+        self.assertEqual(self.request(path, code=self.code)[1], [])
+        self.assertEqual(self.request(base, 'PATCH', {'title':'No'}, self.code)[0], 404)
+        self.assertEqual(self.request(base + '/completion', 'PUT', {'completed':False}, self.code)[0], 404)
+        history = self.request(base + '/history', code=self.code)[1]
+        self.assertEqual([h['event_type'] for h in history], ['deleted','updated','completion','created'])
+        reopened = Store(self.db)
+        self.assertEqual(reopened.items(self.room['id'], self.list['id']), [])
+        self.assertEqual(reopened.item_history(self.room['id'], item['id']), history)
+
     def test_item_timestamp_history_idempotence_and_reopen(self):
         _, item = self.request('/lists/' + str(self.list['id']) + '/items', 'POST', {'title': 'Pan'}, self.code)
         path = '/items/' + str(item['id']) + '/completion'

@@ -63,8 +63,8 @@ function History({ task, kind, code, revision }) {
     {!events && !error && <p>Cargando historial.</p>}
     {changes?.length === 0 && <p>Todavía no hay cambios.</p>}
     {changes?.length > 0 && <ol>{changes.map((e, i) => <li key={i}>
-      {e.event_type === 'updated' ? 'Cantidad actualizada' : e.completed ? 'Marcada' : 'Desmarcada'} el {stamp(e.changed_at)} por {authorLabel(e.actor,e.actor_id)}
-      {e.event_type === 'updated' && e.quantity != null && <span>{quantityLabel(e.quantity, e.unit)}</span>}
+      {e.event_type === 'updated' ? 'Tarea editada' : e.event_type === 'deleted' ? 'Eliminada' : e.completed ? 'Marcada' : 'Desmarcada'} el {stamp(e.changed_at)} por {authorLabel(e.actor,e.actor_id)}
+      {e.event_type === 'updated' && e.quantity != null && <span>{e.title ? e.title + ' · ' : ''}{quantityLabel(e.quantity, e.unit)}</span>}
       <span>{e.occurrence_date ? <>Ocurrencia: {dayLabel(e.occurrence_date)}</> : null}</span>
     </li>)}</ol>}
   </div>;
@@ -156,7 +156,16 @@ function ItemHistoryPanel({ item, code, revision, close, inline = false }) {
 
 // Horizontal gestures complement the checkbox, never replace it. Vertical touch
 // scrolling stays native, and a short, diagonal or opposite swipe does nothing.
-function ItemCard({ item, blocked, showHistory, historyOpen, children, complete }) {
+function ItemCard({ item, blocked, showHistory, historyOpen, children, complete, edit, remove }) {
+  const [mode, setMode] = useState(null);
+  const [draft, setDraft] = useState({title:'',quantity:'1',unit:'Un'});
+  const amount=Number(draft.quantity);
+  const valid=!!draft.title.trim() && draft.quantity.trim()!=='' && Number.isFinite(amount) &&
+    amount>=(draft.unit==='Un'?1:0.001) && (draft.unit!=='Un' || Number.isInteger(amount));
+  const startEdit=()=>{
+    setDraft({title:item.title, quantity:String(item.quantity ?? 1), unit:item.unit || 'Un'});
+    setMode('edit');
+  };
   const pointer = useRef(null);
   const suppressClick = useRef(0);
   const [drag, setDrag] = useState(0);
@@ -164,7 +173,7 @@ function ItemCard({ item, blocked, showHistory, historyOpen, children, complete 
   const start = e => {
     if (!e.isPrimary) return;
     suppressClick.current = 0;
-    if (blocked || e.pointerType !== 'touch' || e.target.closest('button,input,a,select,textarea')) return;
+    if (blocked || mode || e.pointerType !== 'touch' || e.target.closest('button,input,a,select,textarea')) return;
     pointer.current = {id:e.pointerId,x:e.clientX,y:e.clientY,horizontal:false,cancelled:false};
   };
   const move = e => {
@@ -203,9 +212,33 @@ function ItemCard({ item, blocked, showHistory, historyOpen, children, complete 
           <span className="item-quantity" aria-label={'Cantidad: ' + quantityLabel(item.quantity,item.unit)}>{quantityLabel(item.quantity,item.unit)}</span>
         </div>
         {item.completed_at && <p className="muted">Realizado el {stamp(item.completed_at)} por {authorLabel(item.completed_by,item.completed_by_id)}</p>}
-        <button type="button" className="text-button" aria-expanded={historyOpen} onClick={showHistory}>Ver historial</button>
+        <div className="item-actions">
+          <button type="button" className="text-button" aria-expanded={historyOpen} onClick={showHistory}>Ver historial</button>
+          <button type="button" className="text-button" aria-expanded={mode==='edit'} disabled={blocked || !!mode} onClick={startEdit}>Editar</button>
+          <button type="button" className="text-button item-delete" aria-expanded={mode==='delete'} disabled={blocked || !!mode} onClick={()=>setMode('delete')}>Eliminar</button>
+        </div>
       </div>
     </div>
+    {mode==='edit' && <form className="item-edit-form" aria-label={'Editar ' + item.title} onSubmit={async e=>{
+      e.preventDefault();
+      if (!blocked && valid && await edit({title:draft.title.trim(),quantity:amount,unit:draft.unit})) setMode(null);
+    }}>
+      <label className="edit-title">Nombre<input name="edit-title" autoFocus required maxLength={200} value={draft.title} disabled={blocked}
+        onChange={e=>setDraft(d=>({...d,title:e.target.value}))}/></label>
+      <label>Cantidad<input name="edit-quantity" type="number" required step={draft.unit==='Un'?'1':'any'}
+        min={draft.unit==='Un'?'1':'0.001'} inputMode={draft.unit==='Un'?'numeric':'decimal'} value={draft.quantity}
+        disabled={blocked} onChange={e=>setDraft(d=>({...d,quantity:e.target.value}))}/></label>
+      <label>Unidad<select name="edit-unit" value={draft.unit} disabled={blocked} onChange={e=>setDraft(d=>({...d,unit:e.target.value}))}>
+        <option value="Un">Un</option><option value="Kg">Kg</option><option value="Gr">Gr</option>
+      </select></label>
+      <div className="edit-controls"><button type="button" className="secondary" disabled={blocked} onClick={()=>setMode(null)}>Cancelar</button>
+        <button type="submit" disabled={blocked || !valid}>Guardar cambios</button></div>
+    </form>}
+    {mode==='delete' && <div className="item-delete-confirm" role="group" aria-label={'Eliminar ' + item.title}>
+      <p>¿Eliminar <strong>{item.title}</strong> para todos los miembros de la sala?</p>
+      <div className="edit-controls"><button type="button" className="secondary" disabled={blocked} onClick={()=>setMode(null)}>Cancelar</button>
+        <button type="button" className="danger-button" disabled={blocked} onClick={async()=>{if(await remove()) setMode(null);}}>Confirmar eliminación</button></div>
+    </div>}
     {children}
   </article>;
 }
@@ -232,6 +265,8 @@ function ListView({ list, code, revision, busy, action, refresh }) {
   const historyPanel = (item,inline) => <ItemHistoryPanel key={item.id} item={item} code={code} revision={revision} close={closeHistory} inline={inline}/>;
   const itemCard = item => <ItemCard key={item.id} item={item} blocked={blocked}
     historyOpen={selected?.id===item.id} showHistory={()=>setHistory(selected?.id===item.id?null:item.id)}
+    edit={body=>action(()=>api('/items/' + item.id, {code,method:'PATCH',body}))}
+    remove={async()=>{const ok=await action(()=>api('/items/' + item.id,{code,method:'DELETE'}));if(ok && selected?.id===item.id) closeHistory();return ok;}}
     complete={completed=>{ if(!blocked && completed!==item.completed) action(()=>api('/items/' + item.id + '/completion', {code,method:'PUT',body:{completed}})); }}>
     {!layout.boardMode && selected?.id===item.id && historyPanel(item,true)}
   </ItemCard>;

@@ -31,7 +31,7 @@ def verify(path):
     backup(original,candidate)
     store=Store(candidate)
     after_version,_,_,after=snapshot(candidate,tables,cols)
-    assert after_version==8
+    assert after_version==9
     old_board_ids={r[0] for r in before['boards']}
     after['boards']=[r for r in after['boards'] if r[0] in old_board_ids]
     assert after==before

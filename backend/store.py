@@ -224,7 +224,7 @@ class Store:
         with self.connect() as db:
             self.owned(db, 'lists', list_id, room_id)
             return [self.item_dict(r) for r in db.execute(
-                'SELECT * FROM items WHERE list_id=? ORDER BY completed_at IS NOT NULL, id', (list_id,))]
+                'SELECT * FROM items WHERE list_id=? AND deleted_at IS NULL ORDER BY completed_at IS NOT NULL, id', (list_id,))]
 
     @staticmethod
     def validate_item_quantity(quantity, unit):
@@ -237,11 +237,11 @@ class Store:
             raise DomainError('La cantidad en unidades debe ser un número entero.', 422)
 
     @staticmethod
-    def record_item_event(db, item_id, completed, changed, actor, actor_id, quantity, unit, event_type):
+    def record_item_event(db, item_id, completed, changed, actor, actor_id, quantity, unit, event_type, title):
         db.execute(
-            'INSERT INTO item_history(item_id,completed,changed_at,actor,actor_id,quantity,unit,event_type)'
-            ' VALUES (?,?,?,?,?,?,?,?)',
-            (item_id, int(completed), changed, actor, actor_id, quantity, unit, event_type))
+            'INSERT INTO item_history(item_id,completed,changed_at,actor,actor_id,quantity,unit,event_type,title)'
+            ' VALUES (?,?,?,?,?,?,?,?,?)',
+            (item_id, int(completed), changed, actor, actor_id, quantity, unit, event_type, title))
 
     def create_item(self, room_id, list_id, title, actor=None, actor_id=None, *,
                     quantity=1, unit='Un', record_creation=False):
@@ -253,26 +253,43 @@ class Store:
                 'INSERT INTO items(list_id,title,created_at,created_by,created_by_id,quantity,unit) VALUES (?,?,?,?,?,?,?)',
                 (list_id, title, created, actor, actor_id, quantity, unit))
             if record_creation:
-                self.record_item_event(db, c.lastrowid, False, created, actor, actor_id, quantity, unit, 'created')
+                self.record_item_event(db, c.lastrowid, False, created, actor, actor_id, quantity, unit, 'created', title)
             return self.item_dict(self.owned(db, 'items', c.lastrowid, room_id))
 
-    def update_item_quantity(self, room_id, item_id, changes, actor=None, actor_id=None):
+    def update_item(self, room_id, item_id, changes, actor=None, actor_id=None):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             item = self.owned(db, 'items', item_id, room_id)
+            if item['deleted_at']:
+                raise DomainError('La tarea fue eliminada.', 404)
+            title = changes.get('title', item['title'])
             quantity, unit = changes.get('quantity', item['quantity']), changes.get('unit', item['unit'])
             self.validate_item_quantity(quantity, unit)
-            if (quantity, unit) != (item['quantity'], item['unit']):
-                db.execute('UPDATE items SET quantity=?, unit=? WHERE id=?', (quantity, unit, item_id))
+            if not isinstance(title, str) or not title.strip() or len(title) > 200:
+                raise DomainError('Nombre de tarea inválido.', 422)
+            title = title.strip()
+            if (title, quantity, unit) != (item['title'], item['quantity'], item['unit']):
+                db.execute('UPDATE items SET title=?, quantity=?, unit=? WHERE id=?', (title, quantity, unit, item_id))
                 self.record_item_event(db, item_id, bool(item['completed_at']), now(), actor, actor_id,
-                                       quantity, unit, 'updated')
+                                       quantity, unit, 'updated', title)
                 item = self.owned(db, 'items', item_id, room_id)
             return self.item_dict(item)
+
+    def delete_item(self, room_id, item_id, actor=None, actor_id=None):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            item = self.owned(db, 'items', item_id, room_id)
+            if not item['deleted_at']:
+                db.execute('UPDATE items SET deleted_at=?, deleted_by=?, deleted_by_id=? WHERE id=?',
+                           (now(), actor, actor_id, item_id))
+            return {'ok': True}
 
     def complete_item(self, room_id, item_id, completed, actor=None, actor_id=None):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             item = self.owned(db, 'items', item_id, room_id)
+            if item['deleted_at']:
+                raise DomainError('La tarea fue eliminada.', 404)
             if bool(item['completed_at']) != completed:
                 changed = now()
                 item['completed_at'] = changed if completed else None
@@ -280,11 +297,17 @@ class Store:
                 item['completed_by_id'] = actor_id if completed else None
                 db.execute('UPDATE items SET completed_at=?,completed_by=?,completed_by_id=? WHERE id=?', (item['completed_at'], item['completed_by'], item['completed_by_id'], item_id))
                 self.record_item_event(db, item_id, completed, changed, actor, actor_id,
-                                       item['quantity'], item['unit'], 'completion')
+                                       item['quantity'], item['unit'], 'completion', item['title'])
             return self.item_dict(item)
 
     def item_history(self, room_id, item_id):
         with self.connect() as db:
-            self.owned(db, 'items', item_id, room_id)
-            return [dict(r) for r in db.execute(
-                'SELECT completed,changed_at,actor,actor_id,quantity,unit,event_type FROM item_history WHERE item_id=? ORDER BY id DESC', (item_id,))]
+            item = self.owned(db, 'items', item_id, room_id)
+            events = [dict(r) for r in db.execute(
+                'SELECT completed,changed_at,actor,actor_id,quantity,unit,event_type,title FROM item_history WHERE item_id=? ORDER BY id DESC', (item_id,))]
+            if item['deleted_at']:
+                events.insert(0, {'event_type': 'deleted', 'title': item['title'],
+                                  'changed_at': item['deleted_at'], 'actor': item['deleted_by'],
+                                  'actor_id': item['deleted_by_id'], 'completed': int(bool(item['completed_at'])),
+                                  'quantity': item['quantity'], 'unit': item['unit']})
+            return events

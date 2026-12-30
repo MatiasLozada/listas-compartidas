@@ -102,7 +102,7 @@ class MigrationTest(unittest.TestCase):
 
     def test_v2_to_v3_preserves_existing_items_and_events(self):
         # Produce actual v2 schema (same migration path, skipping only v3).
-        with patch('backend.migrations.migrate_authorship'), patch('backend.migrations.migrate_uruk'), patch('backend.migrations.migrate_board_hierarchy'), patch('backend.migrations.migrate_beta'), patch('backend.migrations.migrate_room_owners'), patch('backend.migrations.migrate_item_quantities'):
+        with patch('backend.migrations.migrate_authorship'), patch('backend.migrations.migrate_uruk'), patch('backend.migrations.migrate_board_hierarchy'), patch('backend.migrations.migrate_beta'), patch('backend.migrations.migrate_room_owners'), patch('backend.migrations.migrate_item_quantities'), patch('backend.migrations.migrate_item_management'):
             Store(self.path)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT INTO items(id,list_id,title,created_at,completed_at) VALUES(1,5,'Pan','2026-12-24T10:00:00+00:00','2026-12-24T11:00:00+00:00')")
@@ -113,7 +113,7 @@ class MigrationTest(unittest.TestCase):
         with store.connect() as db:
             for table, rows in before.items():
                 self.assertEqual([tuple(r)[:len(rows[0])] for r in db.execute('SELECT * FROM '+table+' ORDER BY rowid')], rows)
-            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 8)
+            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 9)
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
         self.assertIsNone(store.items(1,5)[0]['created_by'])
         self.assertIsNone(store.items(1,5)[0]['completed_by'])
@@ -124,7 +124,7 @@ class MigrationTest(unittest.TestCase):
         self.assertIsNone(Store(self.path).migration_backup)
 
     def test_v7_quantity_defaults_preserve_old_item_and_history(self):
-        with patch('backend.migrations.migrate_item_quantities'):
+        with patch('backend.migrations.migrate_item_quantities'), patch('backend.migrations.migrate_item_management'):
             Store(self.path)
         with closing(sqlite3.connect(self.path)) as db, db:
             self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 7)
@@ -138,6 +138,23 @@ class MigrationTest(unittest.TestCase):
                          ('Ana', 'end', 'completion', 1, 'Un'))
         with closing(sqlite3.connect(store.migration_backup)) as db:
             self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 7)
+        self.assertIsNone(Store(self.path).migration_backup)
+
+    def test_v8_item_management_upgrade_preserves_quantities_and_history(self):
+        with patch('backend.migrations.migrate_item_management'):
+            Store(self.path)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 8)
+            db.execute("INSERT INTO items(id,list_id,title,created_at,completed_at,created_by,quantity,unit) VALUES(1,5,'Cafe','start','end','Ana',0.5,'Kg')")
+            db.execute("INSERT INTO item_history(item_id,completed,changed_at,actor,quantity,unit,event_type) VALUES(1,1,'end','Ana',0.5,'Kg','completion')")
+        upgraded = Store(self.path)
+        item = upgraded.items(1,5)[0]
+        history = upgraded.item_history(1,1)[0]
+        self.assertEqual((item['title'], item['completed'], item['quantity'], item['unit'], item['deleted_at']), ('Cafe', True, 0.5, 'Kg', None))
+        self.assertEqual((history['actor'], history['title'], history['quantity'], history['event_type']), ('Ana', None, 0.5, 'completion'))
+        self.assertIn('.pre-v9-', upgraded.migration_backup.name)
+        with closing(sqlite3.connect(upgraded.migration_backup)) as db:
+            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 8)
         self.assertIsNone(Store(self.path).migration_backup)
 
     def test_old_task_writers_are_blocked_after_migration(self):

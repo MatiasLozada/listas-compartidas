@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-VERSION = 8
+VERSION = 9
 
 STATEMENTS = [
     """CREATE TABLE scheduled_events (
@@ -43,12 +43,12 @@ def migrate(db, path):
         raise RuntimeError('La base pertenece a una versión más nueva. No se modificó.')
     if version == VERSION:
         return
-    if version not in (0, 1, 2, 3, 4, 5, 6, 7):
+    if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
         raise RuntimeError('Versión de base no compatible.')
     if db.execute('PRAGMA foreign_key_check').fetchone():
         raise RuntimeError('La base tiene referencias inválidas; se canceló la migración.')
     backup_path = None
-    if version in (5, 6, 7) or db.execute('SELECT EXISTS(SELECT 1 FROM rooms)').fetchone()[0]:
+    if version in (5, 6, 7, 8) or db.execute('SELECT EXISTS(SELECT 1 FROM rooms)').fetchone()[0]:
         folder = Path(path).resolve().parent / 'backups'
         folder.mkdir(exist_ok=True)
         name = Path(path).name + f'.pre-v{VERSION}-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid4().hex + '.sqlite3'
@@ -62,23 +62,30 @@ def migrate(db, path):
         finally:
             target.close()
             source.close()
+    if version == 8:
+        migrate_item_management(db)
+        return backup_path
     if version == 7:
         migrate_item_quantities(db)
+        migrate_item_management(db)
         return backup_path
     if version == 6:
         migrate_room_owners(db)
         migrate_item_quantities(db)
+        migrate_item_management(db)
         return backup_path
     if version == 5:
         migrate_beta(db)
         migrate_room_owners(db)
         migrate_item_quantities(db)
+        migrate_item_management(db)
         return backup_path
     if version == 4:
         migrate_board_hierarchy(db)
         migrate_beta(db)
         migrate_room_owners(db)
         migrate_item_quantities(db)
+        migrate_item_management(db)
         return backup_path
     if version == 3:
         migrate_uruk(db)
@@ -86,6 +93,7 @@ def migrate(db, path):
         migrate_beta(db)
         migrate_room_owners(db)
         migrate_item_quantities(db)
+        migrate_item_management(db)
         return backup_path
     if version == 2:
         migrate_authorship(db)
@@ -94,6 +102,7 @@ def migrate(db, path):
         migrate_beta(db)
         migrate_room_owners(db)
         migrate_item_quantities(db)
+        migrate_item_management(db)
         return backup_path
 
     db.execute("ALTER TABLE boards ADD COLUMN kind TEXT NOT NULL DEFAULT 'multiple' CHECK(kind IN ('simple','multiple'))")
@@ -128,6 +137,7 @@ def migrate(db, path):
     migrate_beta(db)
     migrate_room_owners(db)
     migrate_item_quantities(db)
+    migrate_item_management(db)
     return backup_path
 
 
@@ -193,3 +203,13 @@ def migrate_item_quantities(db):
     db.execute("""ALTER TABLE item_history ADD COLUMN event_type TEXT NOT NULL DEFAULT 'completion'
                   CHECK(event_type IN ('completion','created','updated'))""")
     db.execute('INSERT INTO schema_migrations VALUES (?,?)', (8, datetime.now(timezone.utc).isoformat()))
+
+
+def migrate_item_management(db):
+    # Keep the item and its history for auditing; hide it from active lists.
+    db.execute("ALTER TABLE items ADD COLUMN deleted_at TEXT")
+    db.execute("ALTER TABLE items ADD COLUMN deleted_by TEXT")
+    db.execute("ALTER TABLE items ADD COLUMN deleted_by_id INTEGER REFERENCES users(id)")
+    # Old snapshots have no independently recorded title; keep them unknown.
+    db.execute("ALTER TABLE item_history ADD COLUMN title TEXT")
+    db.execute('INSERT INTO schema_migrations VALUES (?,?)', (9, datetime.now(timezone.utc).isoformat()))

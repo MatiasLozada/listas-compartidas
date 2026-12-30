@@ -46,6 +46,10 @@ class ItemInput(ItemQuantityInput):
     title: str = Field(min_length=1, max_length=200)
 
 
+class ItemUpdateInput(ItemQuantityInput):
+    title: str = Field(default='', min_length=1, max_length=200)
+
+
 class JoinInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra='forbid')
     code: str = Field(min_length=1, max_length=32)
@@ -102,10 +106,10 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False, beta_mod
     cookie_name = 'uruk_session'
     signup_attempts = deque()
     signup_lock = Lock()
-    app = FastAPI(title='Uruk · Listas compartidas', version='2.6.0', description='API de salas con cuenta, código de invitación y calendario.')
+    app = FastAPI(title='Uruk · Listas compartidas', version='2.7.0', description='API de salas con cuenta, código de invitación y calendario.')
     # Legacy mode is used only by isolated regression tests; the real app always requires a session.
     app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173', 'http://127.0.0.1:5173'],
-                       allow_methods=['GET', 'POST', 'PUT'], allow_headers=['Content-Type', 'X-Room-Code'])
+                       allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], allow_headers=['Content-Type', 'X-Room-Code'])
 
     @app.exception_handler(DomainError)
     async def domain_error(request, exc):
@@ -290,10 +294,14 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False, beta_mod
                                  record_creation=bool(body.model_fields_set & {'quantity', 'unit'}))
 
     @app.patch('/api/v1/items/{item_id}')
-    def update_item_quantity(item_id: int, body: ItemQuantityInput, current: Room):
-        changes = body.model_dump(include={'quantity', 'unit'}, exclude_unset=True)
-        return store.update_item_quantity(current['id'], item_id, changes,
+    def update_item(item_id: int, body: ItemUpdateInput, current: Room):
+        changes = body.model_dump(include={'title', 'quantity', 'unit'}, exclude_unset=True)
+        return store.update_item(current['id'], item_id, changes,
                                           actor=actor_label(current, body.actor), actor_id=actor_id(current))
+
+    @app.delete('/api/v1/items/{item_id}')
+    def delete_item(item_id: int, current: Room):
+        return store.delete_item(current['id'], item_id, actor=actor_label(current, None), actor_id=actor_id(current))
 
     @app.put('/api/v1/items/{item_id}/completion')
     def complete_item(item_id: int, body: CompletionInput, current: Room):
