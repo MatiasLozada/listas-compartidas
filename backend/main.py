@@ -98,7 +98,7 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False, beta_mod
     cookie_name = 'uruk_session'
     signup_attempts = deque()
     signup_lock = Lock()
-    app = FastAPI(title='Uruk · Listas compartidas', version='2.4.0', description='API de salas con cuenta, código de invitación y calendario.')
+    app = FastAPI(title='Uruk · Listas compartidas', version='2.5.0', description='API de salas con cuenta, código de invitación y calendario.')
     # Legacy mode is used only by isolated regression tests; the real app always requires a session.
     app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173', 'http://127.0.0.1:5173'],
                        allow_methods=['GET', 'POST', 'PUT'], allow_headers=['Content-Type', 'X-Room-Code'])

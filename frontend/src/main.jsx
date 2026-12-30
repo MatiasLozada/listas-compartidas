@@ -98,22 +98,67 @@ function Status({ loading, error }) {
   return <>{loading && <p role="status">Cargando…</p>}{error && <p className="error" role="alert">{error}</p>}</>;
 }
 
+const normalizeSearch = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es-AR');
+function useBoardLayout() {
+  const [wide, setWide] = useState(() => window.matchMedia('(min-width: 960px)').matches);
+  const [preference, setPreference] = useState(() => {
+    try { return localStorage.getItem('uruk-layout') === 'list' ? 'list' : 'board'; }
+    catch { return 'board'; }
+  });
+  useEffect(() => {
+    const media = window.matchMedia('(min-width: 960px)');
+    const update = () => setWide(media.matches);
+    media.addEventListener('change', update); return () => media.removeEventListener('change', update);
+  }, []);
+  const choose = mode => { setPreference(mode); try {localStorage.setItem('uruk-layout',mode);} catch {} };
+  return {wide, boardMode: wide && preference === 'board', choose};
+}
+function ViewSwitch({layout}) {
+  return layout.wide && <div className="view-switch" role="group" aria-label="Vista del tablero">
+    <button type="button" aria-pressed={layout.boardMode} onClick={()=>layout.choose('board')}><span aria-hidden="true">▥</span> Tablero</button>
+    <button type="button" aria-pressed={!layout.boardMode} onClick={()=>layout.choose('list')}><span aria-hidden="true">☰</span> Lista</button>
+  </div>;
+}
+function SearchTools({query, setQuery, sort, setSort, calendar=false}) {
+  return <div className="search-tools">
+    <label className="search-field"><span aria-hidden="true">⌕</span><input type="search" aria-label={calendar?'Buscar eventos':'Buscar tareas'} placeholder={calendar?'Buscar eventos':'Buscar tareas'} value={query} onChange={e=>setQuery(e.target.value)}/></label>
+    <label className="sort-field"><span className="sr-only">Ordenar por</span><select value={sort} onChange={e=>setSort(e.target.value)} aria-label="Ordenar por">{calendar?<><option value="default">Fecha ↑</option><option value="reverse">Fecha ↓</option></>:<><option value="default">Antiguas</option><option value="reverse">Recientes</option><option value="title">Nombre A–Z</option></>}</select></label>
+  </div>;
+}
+function WorkflowLane({status,label,count,children,empty,loading}) {
+  return <section className={'workflow-lane lane-'+status} aria-label={label}>
+    <header className="lane-heading"><h3><span className="lane-dot" aria-hidden="true"/>{label}</h3><span className="lane-count">{count}</span></header>
+    <div className="tasks">{children}</div>
+    {!loading && count===0 && <p className="lane-empty">{empty}</p>}
+  </section>;
+}
+
 function ListView({ list, code, revision, busy, action, refresh }) {
   const { data: items, loading, error } = useRemote('/lists/' + list.id + '/items', code, revision);
   const [tab, setTab] = useState('pending');
   const [title, setTitle] = useState('');
   const [history, setHistory] = useState(null);
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState('default');
+  const layout = useBoardLayout();
   const blocked = busy || loading;
-  const visible = items.filter(item => item.completed === (tab === 'done'));
+  const matching = items.filter(item=>normalizeSearch(item.title).includes(normalizeSearch(query.trim())));
+  const ordered = [...matching].sort((a,b)=>sort==='title'?a.title.localeCompare(b.title,'es-AR'):sort==='reverse'?b.id-a.id:a.id-b.id);
+  const pending = ordered.filter(item=>!item.completed), done=ordered.filter(item=>item.completed);
+  const visible = tab==='pending'?pending:done;
+  const itemCard = item => <article className={'task ' + (item.completed ? 'done' : '')} key={item.id}>
+        <label className="task-check"><input type="checkbox" checked={item.completed} disabled={blocked}
+          onChange={e => { const completed = e.target.checked; action(() => api('/items/' + item.id + '/completion', { code, method: 'PUT', body: { completed } })); }}/><span>{item.title}</span></label>
+        <p className="muted">Anotado por {authorLabel(item.created_by,item.created_by_id)}</p>
+        {item.completed_at && <p className="muted">Realizado el {stamp(item.completed_at)} por {authorLabel(item.completed_by,item.completed_by_id)}</p>}
+        <button className="text-button" aria-expanded={history?.id === item.id} onClick={() => setHistory(history?.id === item.id ? null : item)}>Ver historial</button>
+      </article>;
   return <section className="panel main-panel" aria-busy={loading}>
     <div className="section-header">
-      <div>
-        <h2>{list.name}</h2>
-
-      </div>
-      <button className="secondary" disabled={blocked} onClick={refresh}>Actualizar</button>
+      <div><p className="eyebrow">TAREAS COMPARTIDAS</p><h2>{list.name}</h2></div>
+      <div className="view-actions"><ViewSwitch layout={layout}/><button className="secondary refresh-button" disabled={blocked} onClick={refresh}>Actualizar</button></div>
     </div>
-        <div className="list-tabs" role="tablist" aria-label="Estado de los elementos">
+        {!layout.boardMode && <div className="list-tabs" role="tablist" aria-label="Estado de los elementos">
           {[['pending', 'Pendientes'], ['done', 'Hechos']].map(([value, label]) =>
             <button key={value} id={'tab-' + value} role="tab" aria-label={label} data-tab={value} aria-selected={tab === value}
               aria-controls="list-panel" tabIndex={tab === value ? 0 : -1}
@@ -125,27 +170,25 @@ function ListView({ list, code, revision, busy, action, refresh }) {
                   setTab(next); document.getElementById('tab-' + next)?.focus();
                 }
               }}>{label} <span className="tab-count">{items.filter(item => item.completed === (value === 'done')).length}</span></button>)}
-        </div>
+        </div>}
     <Status loading={loading} error={error}/>
+    <div className="task-toolbar"><SearchTools {...{query,setQuery,sort,setSort}}/>
     <form className="item-form task-form" onSubmit={async e => {
       e.preventDefault();
       if (await action(() => api('/lists/' + list.id + '/items', { code, method: 'POST', body: { title: title.trim() } }))) {
-        setTitle(''); setTab('pending');
+        setTitle(''); setTab('pending'); setQuery('');
       }
     }}>
       <label><span className="sr-only">¿Qué querés anotar?</span><input required maxLength={200} disabled={busy} value={title} onChange={e => setTitle(e.target.value)} placeholder="¿Qué falta?"/></label>
       <button aria-label="Agregar elemento" disabled={blocked || !title.trim()}>＋ Agregar</button>
-    </form>
-    <div id="list-panel" role="tabpanel" aria-labelledby={'tab-' + tab}>
-      {!loading && !error && !visible.length && <p className="empty-small">{tab === 'done' ? 'Todavía no hay elementos hechos.' : 'No hay pendientes. ¡Todo al día!'}</p>}
-      <div className="tasks">{visible.map(item => <article className={'task ' + (item.completed ? 'done' : '')} key={item.id}>
-        <label className="task-check"><input type="checkbox" checked={item.completed} disabled={blocked}
-          onChange={e => { const completed = e.target.checked; action(() => api('/items/' + item.id + '/completion', { code, method: 'PUT', body: { completed } })); }}/><span>{item.title}</span></label>
-        <p className="muted">Anotado por {authorLabel(item.created_by,item.created_by_id)}</p>
-        {item.completed_at && <p className="muted">Realizado el {stamp(item.completed_at)} por {authorLabel(item.completed_by,item.completed_by_id)}</p>}
-        <button className="text-button" aria-expanded={history?.id === item.id} onClick={() => setHistory(history?.id === item.id ? null : item)}>Ver historial</button>
-      </article>)}</div>
-    </div>
+    </form></div>
+    {layout.boardMode ? <div className="workflow-lanes two-lanes" aria-label="Tareas por estado">
+      <WorkflowLane status="pending" label="Pendientes" count={pending.length} loading={loading} empty={query?'Sin coincidencias':'Todo al día. Agregá una tarea arriba.'}>{pending.map(itemCard)}</WorkflowLane>
+      <WorkflowLane status="done" label="Hechos" count={done.length} loading={loading} empty={query?'Sin coincidencias':'Las tareas completadas aparecen acá.'}>{done.map(itemCard)}</WorkflowLane>
+    </div> : <div id="list-panel" role="tabpanel" aria-labelledby={'tab-' + tab}>
+      {!loading && !error && !visible.length && <p className="empty-small">{query?'No hay coincidencias.':tab === 'done' ? 'Todavía no hay elementos hechos.' : 'No hay pendientes. ¡Todo al día!'}</p>}
+      <div className="tasks">{visible.map(itemCard)}</div>
+    </div>}
     {history && <><button className="text-button" onClick={() => setHistory(null)}>Cerrar historial</button><History task={history} kind="items" code={code} revision={revision}/></>}
 
   </section>;
@@ -212,11 +255,16 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
   const [endDate, setEndDate] = useState('');
   const [weekdays, setWeekdays] = useState([]);
   const [eventFormOpen, setEventFormOpen] = useState(false);
+  const [query,setQuery] = useState('');
+  const [sort,setSort] = useState('default');
+  const layout=useBoardLayout();
   const [year, month] = period.split('-').map(Number);
   const schedule = useRemote(calendarPath + '/month?year=' + year + '&month=' + month, code, revision);
   const counts = schedule.data?.counts || { planned: 0, pending: 0, accepted: 0, rejected: 0 };
   const occurrences = schedule.data?.occurrences || [];
-  const visible = occurrences.filter(o => tab === 'pending' ? o.status === 'pending' : o.status !== 'pending' && (filter === 'all' || o.status === filter));
+  const matched=occurrences.filter(o=>normalizeSearch(o.title).includes(normalizeSearch(query.trim())));
+  const ordered=sort==='reverse'?[...matched].reverse():matched;
+  const visible = ordered.filter(o => tab === 'pending' ? o.status === 'pending' : o.status !== 'pending' && (filter === 'all' || o.status === filter));
   const events = schedule.data?.events || [];
   const blocked = busy || schedule.loading;
   function shift(offset) {
@@ -227,17 +275,35 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
     await action(() => api('/calendar-events/' + o.event_id + '/occurrences/' + o.date, { code, method: 'PUT', body: { status } }));
   }
   const eventFor = id => events.find(e => e.id === id);
+  const eventCard = o => {
+        const event = eventFor(o.event_id);
+        return <article className={'task calendar-occurrence ' + (o.status === 'accepted' ? 'done' : '')} key={o.event_id + ':' + o.date}>
+          <div className="calendar-occurrence-heading"><div><strong>{event?.title || o.title}</strong><p className="muted">{dateWeekday(o.date)}</p></div><span className={'status-chip '+o.status}>{responseLabels[o.status]}</span></div>
+          {event?.created_by && <p className="muted">Planificado por {authorLabel(event.created_by,event.created_by_id)}</p>}
+          {o.changed_by && <p className="muted">Último cambio: {authorLabel(o.changed_by,o.changed_by_id)}{o.changed_at ? ' · '+stamp(o.changed_at) : ''}</p>}
+          <div className="calendar-actions">
+            {o.status !== 'accepted' && <button disabled={blocked} onClick={() => respond(o,'accepted')}>Aceptar</button>}
+            {o.status !== 'rejected' && <button className="secondary reject-button" disabled={blocked} onClick={() => respond(o,'rejected')}>Rechazar</button>}
+            {o.status !== 'pending' && <button className="text-button" disabled={blocked} onClick={() => respond(o,'pending')}>Volver a pendiente</button>}
+          </div>
+          <button className="text-button" aria-expanded={history?.event_id === o.event_id && history?.date === o.date}
+            onClick={() => setHistory(history?.event_id === o.event_id && history?.date === o.date ? null : o)}>Ver historial</button>
+          {history?.event_id === o.event_id && history?.date === o.date && <CalendarHistory occurrence={o} title={event?.title || o.title} code={code} revision={revision}/>}
+        </article>;
+  };
   if (archived && board.has_legacy_events) return <EventsView board={board} onBack={() => setArchived(false)} {...{code, revision, busy, action, refresh}}/>;
   return <section className="panel main-panel calendar-view" aria-busy={schedule.loading}>
-    <div className="section-header"><div><p className="eyebrow">TABLERO CALENDARIZADO</p><h2>{board.name}</h2></div><button className="secondary" disabled={busy || schedule.loading} onClick={refresh}>Actualizar</button></div>
+    <div className="section-header"><div><p className="eyebrow">TABLERO CALENDARIZADO</p><h2>{board.name}</h2></div><div className="view-actions"><ViewSwitch layout={layout}/><button className="secondary refresh-button" disabled={busy || schedule.loading} onClick={refresh}>Actualizar</button></div></div>
     {board.has_legacy_events && <button className="secondary legacy-events-nav" disabled={busy} onClick={() => setArchived(true)}>Eventos anteriores</button>}
 
     <div className="calendar-content">
+      <div className="calendar-toolbar">
+      <SearchTools {...{query,setQuery,sort,setSort}} calendar/>
       <details className="calendar-add-event" open={eventFormOpen} onToggle={e => setEventFormOpen(e.currentTarget.open)}><summary>＋ Programar evento</summary>
         <form className="calendar-form task-form" onSubmit={async e => {
           e.preventDefault();
           if (await action(() => api(calendarPath + '/events', { code, method: 'POST', body: { title: title.trim(), start_date: startDate, end_date: recurrence === 'once' || !endDate ? null : endDate, recurrence, weekdays: recurrence === 'weekly' ? weekdays : [] } }))) {
-            setTitle(''); setPeriod(startDate.slice(0,7)); setTab('pending'); setHistory(null); setEventFormOpen(false);
+            setTitle(''); setPeriod(startDate.slice(0,7)); setTab('pending'); setHistory(null); setEventFormOpen(false); setQuery('');
           }
         }}>
           <label>Actividad<input required maxLength={200} value={title} disabled={busy} onChange={e => setTitle(e.target.value)} placeholder="Ej. Kinesiología"/></label>
@@ -247,7 +313,7 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
             {recurrence !== 'once' && <label>Hasta (opcional)<input type="date" min={startDate} value={endDate} disabled={busy} onChange={e => setEndDate(e.target.value)}/></label>}</div>
           <button disabled={blocked || !title.trim() || !startDate || (recurrence === 'weekly' && !weekdays.length) || (recurrence !== 'once' && endDate && endDate < startDate)}>Guardar evento</button>
         </form>
-      </details>
+      </details></div>
       <div className="calendar-month-nav" aria-label="Mes de las ocurrencias"><button className="secondary" aria-label="Mes anterior" disabled={busy} onClick={() => shift(-1)}>‹</button><strong>{monthLabel(year, month)}</strong><button className="secondary" aria-label="Mes siguiente" disabled={busy} onClick={() => shift(1)}>›</button></div>
       <Status loading={schedule.loading} error={schedule.error}/>
       {!schedule.loading && !schedule.error && <div className="calendar-summary" aria-label="Resumen del mes">
@@ -256,6 +322,12 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
         <div className="rejected"><strong>{counts.rejected}</strong><span>Rechazados</span></div>
         <div><strong>{counts.pending}</strong><span>Pendientes</span></div>
       </div>}
+      {layout.boardMode ? <div className="workflow-lanes three-lanes" aria-label="Eventos por estado">
+      {['pending','accepted','rejected'].map(status=>{
+        const lane=ordered.filter(o=>o.status===status);
+        return <WorkflowLane key={status} status={status} label={status==='pending'?'Pendientes':status==='accepted'?'Aceptados':'Rechazados'} count={lane.length} loading={schedule.loading} empty={query?'Sin coincidencias':'No hay eventos en este estado.'}>{lane.map(eventCard)}</WorkflowLane>;
+      })}
+      </div> : <>
       <div className="list-tabs" role="tablist" aria-label="Estado del calendario">
         {[['pending','Pendientes'],['done','Hechos']].map(([value,label]) =>
           <button key={value} id={'calendar-tab-'+value} role="tab" aria-selected={tab===value} aria-controls="calendar-results" tabIndex={tab===value?0:-1}
@@ -270,23 +342,8 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
       <div id="calendar-results" role="tabpanel" aria-labelledby={'calendar-tab-'+tab}>
       {tab === 'done' && <label>Mostrar<select value={filter} onChange={e => setFilter(e.target.value)}><option value="all">Aceptados y rechazados</option><option value="accepted">Solo aceptados</option><option value="rejected">Solo rechazados</option></select></label>}
       {!schedule.loading && !schedule.error && !visible.length && <p className="empty-small">No hay eventos en esta vista. Podés programar uno arriba o cambiar de mes.</p>}
-      <div className="tasks">{visible.map(o => {
-        const event = eventFor(o.event_id);
-        return <article className={'task calendar-occurrence ' + (o.status === 'accepted' ? 'done' : '')} key={o.event_id + ':' + o.date}>
-          <div className="calendar-occurrence-heading"><div><strong>{event?.title || o.title}</strong><p className="muted">{dateWeekday(o.date)}</p></div><span className={'status-chip '+o.status}>{responseLabels[o.status]}</span></div>
-          {event?.created_by && <p className="muted">Planificado por {authorLabel(event.created_by,event.created_by_id)}</p>}
-          {o.changed_by && <p className="muted">Último cambio: {authorLabel(o.changed_by,o.changed_by_id)}{o.changed_at ? ' · '+stamp(o.changed_at) : ''}</p>}
-          <div className="calendar-actions">
-            <button disabled={blocked || o.status === 'accepted'} onClick={() => respond(o,'accepted')}>Aceptar</button>
-            <button className="secondary reject-button" disabled={blocked || o.status === 'rejected'} onClick={() => respond(o,'rejected')}>Rechazar</button>
-            {o.status !== 'pending' && <button className="text-button" disabled={blocked} onClick={() => respond(o,'pending')}>Volver a pendiente</button>}
-          </div>
-          <button className="text-button" aria-expanded={history?.event_id === o.event_id && history?.date === o.date}
-            onClick={() => setHistory(history?.event_id === o.event_id && history?.date === o.date ? null : o)}>Ver historial</button>
-          {history?.event_id === o.event_id && history?.date === o.date && <CalendarHistory occurrence={o} title={event?.title || o.title} code={code} revision={revision}/>}
-        </article>;
-      })}</div>
-      </div>
+      <div className="tasks">{visible.map(eventCard)}</div>
+      </div></>}
     </div>
   </section>;
 }
@@ -367,7 +424,7 @@ function Workspace({ room, actor, leave, onRoomRename }) {
     finally { setBusy(false); }
   }
   const props = { code: room.code, revision, busy, action, refresh };
-  return <>
+  return <main className="room-surface">
     <header className="room-header"><div><h1>{roomName}</h1><p className="muted"><span className="sr-only">Estás usando esta sala como </span><strong>{actor}</strong></p></div><button className="secondary" disabled={busy} aria-label="Volver a mis salas" onClick={leave}>‹ Mis salas</button></header>
     <details className="room-tools" open={roomToolsOpen} onToggle={e => setRoomToolsOpen(e.currentTarget.open)}><summary>Invitar y opciones de sala</summary>
     {canRename && <div className="room-rename-control"><RenameControl kind="room" name={roomName} busy={busy} onSave={name => action(async () => {
@@ -395,7 +452,7 @@ function Workspace({ room, actor, leave, onRoomRename }) {
           const b = await api('/boards', { code: room.code, method: 'POST', body }); selectBoard(b);
         })}/>
         </details></div>
-        {canRename && board && <details className="board-tools"><summary>Opciones del tablero</summary><RenameControl key={board.id} kind="board" name={board.name} busy={busy} onSave={name => action(async () => {
+        {canRename && board && <details key={board.id} className="board-tools"><summary>Opciones del tablero</summary><RenameControl key={board.id} kind="board" name={board.name} busy={busy} onSave={name => action(async () => {
           const updated = await api('/boards/' + board.id + '/name', { code: room.code, method: 'PUT', body: { name } });
           setBoard(updated);
           if (updated.kind === 'simple') setList({ id: updated.list_id, name: updated.name });
@@ -414,8 +471,7 @@ function Workspace({ room, actor, leave, onRoomRename }) {
           <div className="empty"><span aria-hidden="true">✓</span><h3>Lo que hacemos en común</h3><p>{board ? 'Elegí o creá una lista para anotar elementos.' : 'Elegí o creá un tablero. Para fechas y rutinas, creá uno calendarizado.'}</p></div>
         </section>}
     </div>
-
-  </>;
+  </main>;
 }
 
 function AuthForm({ onAuth, busy, invited = false }) {

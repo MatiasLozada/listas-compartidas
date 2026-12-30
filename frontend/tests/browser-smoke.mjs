@@ -172,7 +172,7 @@ try {
   const url = 'http://127.0.0.1:' + frontendPort;
   await healthy(url, vite);
   const profile = path.join(temp, 'profile');
-  const browser = launch(browserPath, ['--headless=new', '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
+  const browser = launch(browserPath, ['--headless=new', ...(process.platform==='linux'?['--no-sandbox','--disable-dev-shm-usage']:[]), '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
     '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--disable-component-update', '--disable-sync', '--disable-extensions', 'about:blank']);
   let debugPort;
@@ -192,6 +192,7 @@ try {
     await page.send('Page.enable');
     await page.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await page.send('Page.addScriptToEvaluateOnNewDocument',{source:"try {if(localStorage.getItem('uruk-layout')===null)localStorage.setItem('uruk-layout','list')}catch{}"});
     await page.send('Page.navigate', { url: destination });
     await page.wait("document.querySelector('.auth-panel')");
     return page;
@@ -236,7 +237,7 @@ try {
   await click(first, '.board-form button');
   await first.wait("document.querySelector('.item-form')");
   await idle(first);
-  assert.equal(await first.eval("document.querySelectorAll('.main-panel input[type=date], .main-panel select').length"), 0);
+  assert.equal(await first.eval("document.querySelectorAll('.main-panel input[type=date], .main-panel select:not(.sort-field select)').length"), 0);
   assert.equal(await first.eval("!!document.querySelector('nav[aria-label=Listas]')"), false);
   await setValue(first, '.item-form input', 'Pan');
   await button(first, 'Agregar elemento');
@@ -323,6 +324,26 @@ try {
   await second.wait("document.querySelectorAll('.task').length === 2");
   assert.match(await second.eval("document.querySelector('.task:nth-child(2)').innerText"), /Realizado el .* por Matías \(@matias-b\)/);
   await screenshot(second, 'hechos-escritorio');
+  // New desktop workspace: columns, search and card interactions.
+  await click(second,'.view-switch button:first-child');
+  await second.wait("document.querySelectorAll('.workflow-lane').length === 2");
+  assert.deepEqual(await second.eval("[...document.querySelectorAll('.lane-count')].map(e=>e.textContent)"),['0','2']);
+  await click(second,'.lane-done .task input'); await second.wait("document.querySelectorAll('.lane-pending .task').length===1");
+  await idle(second);
+  await screenshot(second,'tablero-escritorio');
+  await setValue(second,'.search-field input','no existe');
+  assert.equal(await second.eval("document.querySelectorAll('.workflow-lane .task').length"),0);
+  await setValue(second,'.search-field input','');
+  await click(second,'.lane-pending .task input');
+  await second.wait("document.querySelectorAll('.lane-done .task').length===2"); await idle(second);
+  await setValue(second,'.sort-field select','reverse');
+  assert.deepEqual(await second.eval("[...document.querySelectorAll('.lane-done .task-check span')].map(e=>e.textContent)"),['Leche','Pan']);
+  await setValue(second,'.sort-field select','default');
+  await click(second,'.view-switch button:nth-child(2)');
+  await second.wait("document.querySelector('[data-tab=done]')");
+  await idle(second);
+  pass('Vista escritorio por columnas, búsqueda y completar/reabrir tareas, vista lista conservada');
+
   await second.eval("document.querySelector('[data-tab=done]').focus()");
   await second.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowLeft', code: 'ArrowLeft' });
   await second.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowLeft', code: 'ArrowLeft' });
@@ -454,6 +475,19 @@ try {
   await button(first,'Hechos');
   await first.wait("document.querySelectorAll('.calendar-occurrence').length === 2");
   assert.deepEqual(await first.eval("[...document.querySelectorAll('.calendar-summary strong')].map(e=>e.textContent)"),['8','1','1','6']);
+  await click(first,'.view-switch button:first-child');
+  await first.wait("document.querySelectorAll('.workflow-lane').length===3");
+  assert.deepEqual(await first.eval("[...document.querySelectorAll('.lane-count')].map(e=>e.textContent)"),['6','1','1']);
+  await screenshot(first,'calendario-columnas-escritorio');
+  await setValue(first,'.search-field input','NO EXISTE');
+  assert.equal(await first.eval("document.querySelectorAll('.workflow-lane .calendar-occurrence').length"),0);
+  await setValue(first,'.search-field input','kine');
+  assert.equal(await first.eval("document.querySelectorAll('.workflow-lane .calendar-occurrence').length"),8);
+  await setValue(first,'.search-field input','');
+  await click(first,'.view-switch button:nth-child(2)');
+  await first.wait("document.querySelector('#calendar-results')");
+  pass('Calendario escritorio con tres columnas por estado, contadores reales y búsqueda');
+
   assert.match(await first.eval("document.querySelector('.calendar-occurrence').innerText"), /Matías \(@matias-a\)/);
   await first.eval("(() => {for(const d of document.querySelectorAll('.room-tools, .board-tools')) if(d.open)d.querySelector('summary').click()})()");
   await first.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
