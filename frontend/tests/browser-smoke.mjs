@@ -113,6 +113,7 @@ class CDP {
 }
 const q = JSON.stringify;
 async function setValue(page, selector, value) {
+  await page.eval(`(() => { const e=document.querySelector(${q(selector)}); for(let d=e?.closest('details');d;d=d.parentElement?.closest('details')) { if(!d.open) d.querySelector('summary').click(); } })()`);
   await page.eval(`(() => {
     const element = document.querySelector(${q(selector)});
     if (!element) throw new Error('Missing input: ' + ${q(selector)});
@@ -123,6 +124,7 @@ async function setValue(page, selector, value) {
   })()`);
 }
 async function click(page, selector) {
+  await page.eval(`(() => { const e=document.querySelector(${q(selector)}); for(let d=e?.closest('details');d;d=d.parentElement?.closest('details')) { if(!d.open && e!==d.querySelector('summary')) d.querySelector('summary').click(); } })()`);
   await page.eval(`(() => {
     const element = document.querySelector(${q(selector)});
     if (!element || element.disabled) throw new Error('Missing or disabled: ' + ${q(selector)});
@@ -131,7 +133,7 @@ async function click(page, selector) {
 }
 async function button(page, text) {
   await page.eval(`(() => {
-    const element = [...document.querySelectorAll('button')].find(b => b.textContent === ${q(text)} || b.firstChild?.textContent === ${q(text)});
+    const element = [...document.querySelectorAll('button')].find(b => b.textContent === ${q(text)} || b.firstChild?.textContent.trim() === ${q(text)} || b.getAttribute('aria-label') === ${q(text)});
     if (!element || element.disabled) throw new Error('Missing or disabled button: ' + ${q(text)});
     element.click();
   })()`);
@@ -453,6 +455,7 @@ try {
   await first.wait("document.querySelectorAll('.calendar-occurrence').length === 2");
   assert.deepEqual(await first.eval("[...document.querySelectorAll('.calendar-summary strong')].map(e=>e.textContent)"),['8','1','1','6']);
   assert.match(await first.eval("document.querySelector('.calendar-occurrence').innerText"), /Matías \(@matias-a\)/);
+  await first.eval("(() => {for(const d of document.querySelectorAll('.room-tools, .board-tools')) if(d.open)d.querySelector('summary').click()})()");
   await first.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
   assert.equal(await first.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
   await screenshot(first,'calendar-movil-320');
@@ -517,12 +520,36 @@ try {
   for (const width of [390, 320]) {
     await second.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true });
     assert.equal(await second.eval('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    assert.equal(await second.eval("getComputedStyle(document.querySelector('.board-directory')).display === 'none'"),true);
+    assert.equal(await second.eval("!document.querySelector('.room-tools').open"),true);
+    assert.equal(await second.eval("document.querySelector('.item-form').getBoundingClientRect().bottom < innerHeight"),true);
+    assert.equal(await second.eval("document.querySelector('.task').getBoundingClientRect().top < innerHeight"),true);
     if (width === 390) await screenshot(second, 'lista-movil');
     await first.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true });
     assert.equal(await first.eval('document.documentElement.scrollWidth <= window.innerWidth'), true);
+    assert.equal(await first.eval("document.querySelector('.calendar-add-event summary').getBoundingClientRect().bottom < innerHeight"),true);
+    assert.equal(await first.eval("document.querySelector('.calendar-occurrence').getBoundingClientRect().top < innerHeight"),true);
     if (width === 390) await screenshot(first, 'tablero-calendarizado-movil');
   }
   pass('Listas simples y calendarizadas sin desborde horizontal en 390 y 320 px');
+  await click(second,'.mobile-back'); await idle(second);
+  await second.wait("document.querySelectorAll('nav[aria-label=Tableros] button').length === 4");
+  assert.equal(await second.eval("getComputedStyle(document.querySelector('nav[aria-label=Tableros]')).display === 'grid'"),true);
+  assert.equal(await second.eval("getComputedStyle(document.querySelector('.board-directory')).display !== 'none'"), true);
+  assert.equal(await second.eval("!document.querySelector('.create-board').open"), true);
+  await screenshot(second,'tableros-movil');
+  await button(second,'Trabajo'); await idle(second);
+  assert.equal(await second.eval("getComputedStyle(document.querySelector('.list-directory')).display !== 'none'"),true);
+  await button(second,'Ideas'); await idle(second);
+  assert.equal(await second.eval("getComputedStyle(document.querySelector('.list-directory')).display === 'none'"),true);
+  await screenshot(second,'lista-multiple-movil');
+  await click(second,'.mobile-back:nth-of-type(2)'); await idle(second);
+  assert.equal(await second.eval("getComputedStyle(document.querySelector('.list-directory')).display !== 'none'"),true);
+  await click(second,'.mobile-back'); await idle(second);
+  await button(second,'Compra semanal'); await idle(second);
+  await button(second,'Hechos'); await second.wait("document.querySelectorAll('.task').length === 2");
+  pass('Recorrido móvil por niveles: tableros, listas, tareas; creación e invitaciones plegadas y contenido en primera pantalla');
+
 
   await stop(backend);
   await button(second, 'Actualizar');

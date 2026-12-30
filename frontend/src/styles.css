@@ -678,3 +678,115 @@ button.reject, button.danger { color: #933b2b; background: #fff4f1; border-color
 .rename-room { max-width: 480px; }
 .rename-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .rename-actions button { flex: 1 1 auto; }
+
+/* UX: tasks are the destination, setup is progressive disclosure. */
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+.brand { margin-bottom: 14px; }
+.room-header { align-items:center; }
+.room-header h1 { margin-bottom:3px; }
+.room-header .muted { margin:0; font-size:.78rem; }
+.room-tools { margin-bottom:12px; }
+.room-tools > summary, .board-tools > summary, .create-board > summary, .create-list > summary, .calendar-add-event > summary {
+  display:flex; align-items:center; justify-content:space-between; gap:6px; list-style:none; min-height:44px;
+  padding:8px 12px; border:1px solid var(--line); border-radius:9px; cursor:pointer;
+  font-weight:650; color:var(--primary-dark); font-size:.86rem; background:var(--surface);
+}
+.room-tools > summary::after, .board-tools > summary::after, .create-board > summary::after, .create-list > summary::after, .calendar-add-event > summary::after { content:"▾"; font-size:1rem; }
+details[open] > summary::after { transform:rotate(180deg); }
+.room-tools > summary::-webkit-details-marker, .board-tools > summary::-webkit-details-marker, .create-board > summary::-webkit-details-marker, .create-list > summary::-webkit-details-marker, .calendar-add-event > summary::-webkit-details-marker { display:none; }
+.room-tools[open] > summary { margin-bottom:8px; }
+.room-rename-control { margin:0 0 8px; }
+.invite { margin:0; }
+.board-directory > h2, .list-directory > h2 { margin:0 0 12px; font-size:1.12rem; }
+.board-directory nav, .list-directory nav { display:grid; grid-template-columns:minmax(0,1fr); overflow:visible; margin:0; padding:0; gap:7px; }
+.board-directory .nav-item, .list-directory .nav-item { max-width:none; width:100%; margin:0; min-height:58px; position:relative; padding-right:28px; }
+.board-directory .nav-item::after, .list-directory .nav-item::after { content:"›"; position:absolute; right:12px; top:50%; transform:translateY(-50%); font-size:1.3rem; color:var(--muted); }
+.create-board, .create-list, .board-tools { margin-top:10px; min-width:0; }
+.create-board > summary, .create-list > summary, .calendar-add-event > summary { color:white; background:var(--primary); border-color:var(--primary); }
+.create-list .inline-form { margin:10px 0 0; }
+.list-directory { margin-top:16px; }
+.mobile-back { display:none; }
+.tab-count { margin-left:5px; font-size:.75rem; padding:2px 6px; border-radius:9px; background:#d6e5d9; color:var(--primary-dark); }
+.main-panel .section-header { align-items:start; margin-bottom:5px; }
+.main-panel .section-header h2 { margin:0 0 9px; font-size:1.35rem; }
+.main-panel .list-tabs { margin-bottom:0; }
+.main-panel .item-form { display:flex; align-items:center; gap:8px; border:0; margin:14px 0; padding:0; }
+.main-panel .item-form label { flex:1; min-width:0; }
+.main-panel .item-form > button { flex:0 0 auto; width:auto; margin:0; padding-inline:10px; font-size:.86rem; }
+.main-panel .task { background:var(--surface); }
+.main-panel .task.done { background:#f5f8f3; }
+.main-panel .task .text-button { min-height:36px; }
+.calendar-add-event { padding:0; border:0; margin:8px 0 12px; }
+.calendar-add-event .calendar-form { background:#f6f8f4; border:1px solid var(--line); border-radius:10px; padding:12px; margin-top:8px; }
+.calendar-month-nav { margin:8px 0; }
+.calendar-summary { gap:5px; margin:8px 0 12px; }
+.calendar-summary > div { padding:7px; }
+.calendar-summary > div span { font-size:.73rem; }
+.calendar-summary strong { font-size:1.18rem; }
+.calendar-view .list-tabs { margin-bottom:10px; }
+.calendar-occurrence .calendar-actions { margin-top:8px; }
+.my-rooms h1 { font-size:1.6rem; margin:0 0 14px; }
+.my-rooms .nav-item { min-height:64px; max-width:none; width:100%; }
+@media (min-width:760px) {
+  .brand { margin-bottom:20px; }
+  .room-tools > summary { width:max-content; }
+  .workspace-nav .board-tools > summary { font-size:.83rem; }
+  .main-panel .section-header h2 { font-size:1.65rem; }
+  .room-grid { grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); }
+}
+@media(max-width:759px) {
+  .shell { padding-top:max(10px,env(safe-area-inset-top)); }
+  .room-header h1 { font-size:1.42rem; }
+  .room-header button { padding:8px; font-size:.76rem; }
+  .room-tools { margin-bottom:8px; }
+  .room-tools > summary { min-height:44px; font-size:.82rem; }
+  .workspace { gap:8px; }
+  .workspace.room-overview .main-panel { display:none; }
+  .workspace.has-board .board-directory { display:none; }
+  .workspace.has-board .workspace-nav { display:flex; flex-wrap:wrap; align-items:center; gap:7px; padding:0; border:0; box-shadow:none; background:transparent; }
+  .workspace.has-board .mobile-back { display:inline-flex; padding-inline:10px; font-size:.85rem; }
+  .workspace.has-board .board-tools { margin-top:0; margin-left:auto; max-width:100%; }
+  .workspace.has-board .board-tools[open] { flex:1 1 100%; }
+  .workspace.has-board .board-tools > summary { font-size:.8rem; }
+  .workspace.has-board .list-directory { flex:1 1 100%; margin:0; padding:12px; background:var(--surface); border:1px solid var(--line); border-radius:10px; }
+  .workspace.has-board.has-list .list-directory { display:none; }
+  .workspace.has-board .main-panel { padding:12px; }
+  .workspace.has-board:not(.has-list) .main-panel:has(.empty) { display:none; }
+  .main-panel .item-form > button { font-size:.8rem; }
+  .main-panel .list-tabs button { gap:0; }
+  .calendar-summary { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .calendar-summary > div { padding:6px 3px; text-align:center; }
+  .calendar-summary > div span { font-size:clamp(.58rem,2.45vw,.72rem); line-height:1.2; display:block; }
+  .calendar-summary strong { font-size:1.13rem; }
+  .calendar-occurrence .calendar-actions > button { flex:1 1 88px; }
+  .calendar-add-event > summary { min-height:44px; }
+}
+@media(max-width:355px) {
+  .main-panel .item-form { flex-wrap:wrap; }
+  .main-panel .item-form label { flex:1 1 100%; }
+  .main-panel .item-form > button { width:100%; }
+}
+
+/* Give the board navigation real vertical rows rather than clipped horizontal chips. */
+.workspace aside .board-directory nav, .workspace aside .list-directory nav {
+  display:grid; grid-template-columns:minmax(0,1fr); overflow:visible; margin:0; padding:0;
+}
+.main-panel > .list-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+
+@media(max-width:759px) {
+  .calendar-summary > div span { font-size:.71rem; }
+  .room-header button { font-size:.85rem; }
+  .main-panel .item-form > button { min-width:94px; }
+}
+@media(max-width:355px) {
+  .calendar-summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .calendar-summary > div span { font-size:.76rem; }
+  .main-panel .item-form { flex-wrap:nowrap; }
+  .main-panel .item-form label { flex:1 1 auto; }
+  .main-panel .item-form > button { width:auto; min-width:88px; }
+}
+
+/* Room management belongs to the room overview, not inside the active task view. */
+@media(max-width:759px) {
+  .shell:has(.workspace.has-board) > .room-tools { display:none; }
+}

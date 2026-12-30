@@ -81,16 +81,17 @@ function BoardForm({ onSave, busy }) {
 }
 
 function useRemote(path, code, revision) {
-  const [state, setState] = useState({ data: [], loading: true, error: '' });
+  const [state, setState] = useState({ data: [], loading: true, error: '', identity: null });
+  const identity = path ? JSON.stringify([path,code]) : null;
   useEffect(() => {
     const controller = new AbortController();
-    setState({ data: [], loading: !!path, error: '' });
+    setState(old => ({ data: old.identity === identity ? old.data : [], loading: !!path, error: '', identity }));
     if (path) api(path, { code, signal: controller.signal })
-      .then(data => { if (!controller.signal.aborted) setState({ data, loading: false, error: '' }); })
-      .catch(e => { if (e.name !== 'AbortError') setState({ data: [], loading: false, error: e.message }); });
+      .then(data => { if (!controller.signal.aborted) setState({ data, loading: false, error: '', identity }); })
+      .catch(e => { if (e.name !== 'AbortError') setState({ data: [], loading: false, error: e.message, identity }); });
     return () => controller.abort();
   }, [path, code, revision]);
-  return state;
+  return state.identity === identity ? state : {data: [], loading: !!path, error: ''};
 }
 
 function Status({ loading, error }) {
@@ -107,9 +108,14 @@ function ListView({ list, code, revision, busy, action, refresh }) {
   return <section className="panel main-panel" aria-busy={loading}>
     <div className="section-header">
       <div>
+        <h2>{list.name}</h2>
+
+      </div>
+      <button className="secondary" disabled={blocked} onClick={refresh}>Actualizar</button>
+    </div>
         <div className="list-tabs" role="tablist" aria-label="Estado de los elementos">
           {[['pending', 'Pendientes'], ['done', 'Hechos']].map(([value, label]) =>
-            <button key={value} id={'tab-' + value} role="tab" data-tab={value} aria-selected={tab === value}
+            <button key={value} id={'tab-' + value} role="tab" aria-label={label} data-tab={value} aria-selected={tab === value}
               aria-controls="list-panel" tabIndex={tab === value ? 0 : -1}
               onClick={() => setTab(value)}
               onKeyDown={e => {
@@ -118,16 +124,20 @@ function ListView({ list, code, revision, busy, action, refresh }) {
                   const next = e.key === 'Home' ? 'pending' : e.key === 'End' ? 'done' : tab === 'pending' ? 'done' : 'pending';
                   setTab(next); document.getElementById('tab-' + next)?.focus();
                 }
-              }}>{label}</button>)}
+              }}>{label} <span className="tab-count">{items.filter(item => item.completed === (value === 'done')).length}</span></button>)}
         </div>
-        <h2>{list.name}</h2>
-      </div>
-      <button className="secondary" disabled={blocked} onClick={refresh}>Actualizar</button>
-    </div>
     <Status loading={loading} error={error}/>
+    <form className="item-form task-form" onSubmit={async e => {
+      e.preventDefault();
+      if (await action(() => api('/lists/' + list.id + '/items', { code, method: 'POST', body: { title: title.trim() } }))) {
+        setTitle(''); setTab('pending');
+      }
+    }}>
+      <label><span className="sr-only">¿Qué querés anotar?</span><input required maxLength={200} disabled={busy} value={title} onChange={e => setTitle(e.target.value)} placeholder="¿Qué falta?"/></label>
+      <button aria-label="Agregar elemento" disabled={blocked || !title.trim()}>＋ Agregar</button>
+    </form>
     <div id="list-panel" role="tabpanel" aria-labelledby={'tab-' + tab}>
-      <p className="muted">{visible.length} {tab === 'done' ? 'elementos realizados' : 'elementos pendientes'}</p>
-      {!loading && !error && !visible.length && <p className="empty-small">{tab === 'done' ? 'Todavía no hay elementos hechos.' : 'No hay pendientes. Podés anotar algo abajo.'}</p>}
+      {!loading && !error && !visible.length && <p className="empty-small">{tab === 'done' ? 'Todavía no hay elementos hechos.' : 'No hay pendientes. ¡Todo al día!'}</p>}
       <div className="tasks">{visible.map(item => <article className={'task ' + (item.completed ? 'done' : '')} key={item.id}>
         <label className="task-check"><input type="checkbox" checked={item.completed} disabled={blocked}
           onChange={e => { const completed = e.target.checked; action(() => api('/items/' + item.id + '/completion', { code, method: 'PUT', body: { completed } })); }}/><span>{item.title}</span></label>
@@ -137,16 +147,7 @@ function ListView({ list, code, revision, busy, action, refresh }) {
       </article>)}</div>
     </div>
     {history && <><button className="text-button" onClick={() => setHistory(null)}>Cerrar historial</button><History task={history} kind="items" code={code} revision={revision}/></>}
-    <form className="item-form task-form" onSubmit={async e => {
-      e.preventDefault();
-      if (await action(() => api('/lists/' + list.id + '/items', { code, method: 'POST', body: { title: title.trim() } }))) {
-        setTitle(''); setTab('pending');
-      }
-    }}>
-      <h3>Anotar un elemento</h3>
-      <label>¿Qué querés anotar?<input required maxLength={200} disabled={busy} value={title} onChange={e => setTitle(e.target.value)} placeholder="Por ejemplo, comprar pan"/></label>
-      <button disabled={blocked || !title.trim()}>Agregar elemento</button>
-    </form>
+
   </section>;
 }
 
@@ -210,6 +211,7 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
   const [startDate, setStartDate] = useState(today);
   const [endDate, setEndDate] = useState('');
   const [weekdays, setWeekdays] = useState([]);
+  const [eventFormOpen, setEventFormOpen] = useState(false);
   const [year, month] = period.split('-').map(Number);
   const schedule = useRemote(calendarPath + '/month?year=' + year + '&month=' + month, code, revision);
   const counts = schedule.data?.counts || { planned: 0, pending: 0, accepted: 0, rejected: 0 };
@@ -229,8 +231,23 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
   return <section className="panel main-panel calendar-view" aria-busy={schedule.loading}>
     <div className="section-header"><div><p className="eyebrow">TABLERO CALENDARIZADO</p><h2>{board.name}</h2></div><button className="secondary" disabled={busy || schedule.loading} onClick={refresh}>Actualizar</button></div>
     {board.has_legacy_events && <button className="secondary legacy-events-nav" disabled={busy} onClick={() => setArchived(true)}>Eventos anteriores</button>}
-    <p className="muted">Programá una sola actividad con varios días de la semana. Las decisiones se registran por fecha y por persona.</p>
+
     <div className="calendar-content">
+      <details className="calendar-add-event" open={eventFormOpen} onToggle={e => setEventFormOpen(e.currentTarget.open)}><summary>＋ Programar evento</summary>
+        <form className="calendar-form task-form" onSubmit={async e => {
+          e.preventDefault();
+          if (await action(() => api(calendarPath + '/events', { code, method: 'POST', body: { title: title.trim(), start_date: startDate, end_date: recurrence === 'once' || !endDate ? null : endDate, recurrence, weekdays: recurrence === 'weekly' ? weekdays : [] } }))) {
+            setTitle(''); setPeriod(startDate.slice(0,7)); setTab('pending'); setHistory(null); setEventFormOpen(false);
+          }
+        }}>
+          <label>Actividad<input required maxLength={200} value={title} disabled={busy} onChange={e => setTitle(e.target.value)} placeholder="Ej. Kinesiología"/></label>
+          <label>Frecuencia<select value={recurrence} onChange={e => setRecurrence(e.target.value)} disabled={busy}><option value="once">Una vez</option><option value="daily">Todos los días</option><option value="weekly">Días de la semana</option></select></label>
+          {recurrence === 'weekly' && <fieldset><legend>Días de la semana</legend><div className="calendar-weekdays">{weekdayLabels.map((label, i) => <label key={i} className="weekday-option"><input type="checkbox" checked={weekdays.includes(i)} disabled={busy} onChange={e => setWeekdays(old => e.target.checked ? [...old,i].sort((a,b)=>a-b) : old.filter(v=>v!==i))}/>{label}</label>)}</div></fieldset>}
+          <div className="form-row"><label>Desde<input type="date" required value={startDate} disabled={busy} onChange={e => setStartDate(e.target.value)}/></label>
+            {recurrence !== 'once' && <label>Hasta (opcional)<input type="date" min={startDate} value={endDate} disabled={busy} onChange={e => setEndDate(e.target.value)}/></label>}</div>
+          <button disabled={blocked || !title.trim() || !startDate || (recurrence === 'weekly' && !weekdays.length) || (recurrence !== 'once' && endDate && endDate < startDate)}>Guardar evento</button>
+        </form>
+      </details>
       <div className="calendar-month-nav" aria-label="Mes de las ocurrencias"><button className="secondary" aria-label="Mes anterior" disabled={busy} onClick={() => shift(-1)}>‹</button><strong>{monthLabel(year, month)}</strong><button className="secondary" aria-label="Mes siguiente" disabled={busy} onClick={() => shift(1)}>›</button></div>
       <Status loading={schedule.loading} error={schedule.error}/>
       {!schedule.loading && !schedule.error && <div className="calendar-summary" aria-label="Resumen del mes">
@@ -240,11 +257,19 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
         <div><strong>{counts.pending}</strong><span>Pendientes</span></div>
       </div>}
       <div className="list-tabs" role="tablist" aria-label="Estado del calendario">
-        <button role="tab" aria-selected={tab === 'pending'} onClick={() => {setTab('pending');setHistory(null);}}>Pendientes</button>
-        <button role="tab" aria-selected={tab === 'done'} onClick={() => {setTab('done');setHistory(null);}}>Hechos</button>
+        {[['pending','Pendientes'],['done','Hechos']].map(([value,label]) =>
+          <button key={value} id={'calendar-tab-'+value} role="tab" aria-selected={tab===value} aria-controls="calendar-results" tabIndex={tab===value?0:-1}
+            onClick={() => {setTab(value);setHistory(null);}}
+            onKeyDown={e => {
+              if (['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) {
+                e.preventDefault(); const next=e.key==='Home'?'pending':e.key==='End'?'done':tab==='pending'?'done':'pending';
+                setTab(next);setHistory(null);document.getElementById('calendar-tab-'+next)?.focus();
+              }
+            }}>{label}</button>)}
       </div>
+      <div id="calendar-results" role="tabpanel" aria-labelledby={'calendar-tab-'+tab}>
       {tab === 'done' && <label>Mostrar<select value={filter} onChange={e => setFilter(e.target.value)}><option value="all">Aceptados y rechazados</option><option value="accepted">Solo aceptados</option><option value="rejected">Solo rechazados</option></select></label>}
-      {!schedule.loading && !schedule.error && !visible.length && <p className="empty-small">No hay ocurrencias en este estado para el mes seleccionado.</p>}
+      {!schedule.loading && !schedule.error && !visible.length && <p className="empty-small">No hay eventos en esta vista. Podés programar uno arriba o cambiar de mes.</p>}
       <div className="tasks">{visible.map(o => {
         const event = eventFor(o.event_id);
         return <article className={'task calendar-occurrence ' + (o.status === 'accepted' ? 'done' : '')} key={o.event_id + ':' + o.date}>
@@ -261,21 +286,7 @@ function CalendarView({ board, code, revision, busy, action, refresh }) {
           {history?.event_id === o.event_id && history?.date === o.date && <CalendarHistory occurrence={o} title={event?.title || o.title} code={code} revision={revision}/>}
         </article>;
       })}</div>
-      <details className="calendar-add-event" open={!events.length && !schedule.loading ? true : undefined}><summary>Programar evento</summary>
-        <form className="calendar-form task-form" onSubmit={async e => {
-          e.preventDefault();
-          if (await action(() => api(calendarPath + '/events', { code, method: 'POST', body: { title: title.trim(), start_date: startDate, end_date: recurrence === 'once' || !endDate ? null : endDate, recurrence, weekdays: recurrence === 'weekly' ? weekdays : [] } }))) {
-            setTitle(''); setPeriod(startDate.slice(0,7)); setTab('pending'); setHistory(null);
-          }
-        }}>
-          <label>Actividad<input required maxLength={200} value={title} disabled={busy} onChange={e => setTitle(e.target.value)} placeholder="Ej. Kinesiología"/></label>
-          <label>Frecuencia<select value={recurrence} onChange={e => setRecurrence(e.target.value)} disabled={busy}><option value="once">Una vez</option><option value="daily">Todos los días</option><option value="weekly">Días de la semana</option></select></label>
-          {recurrence === 'weekly' && <fieldset><legend>Días de la semana</legend><div className="calendar-weekdays">{weekdayLabels.map((label, i) => <label key={i} className="weekday-option"><input type="checkbox" checked={weekdays.includes(i)} disabled={busy} onChange={e => setWeekdays(old => e.target.checked ? [...old,i].sort((a,b)=>a-b) : old.filter(v=>v!==i))}/>{label}</label>)}</div></fieldset>}
-          <div className="form-row"><label>Desde<input type="date" required value={startDate} disabled={busy} onChange={e => setStartDate(e.target.value)}/></label>
-            {recurrence !== 'once' && <label>Hasta (opcional)<input type="date" min={startDate} value={endDate} disabled={busy} onChange={e => setEndDate(e.target.value)}/></label>}</div>
-          <button disabled={blocked || !title.trim() || !startDate || (recurrence === 'weekly' && !weekdays.length) || (recurrence !== 'once' && endDate && endDate < startDate)}>Guardar evento</button>
-        </form>
-      </details>
+      </div>
     </div>
   </section>;
 }
@@ -297,9 +308,13 @@ function RenameControl({ kind, name, busy, onSave }) {
 function Workspace({ room, actor, leave, onRoomRename }) {
   const [board, setBoard] = useState(null);
   const [list, setList] = useState(null);
+  const [creatingBoard, setCreatingBoard] = useState(false);
+  const [creatingList, setCreatingList] = useState(false);
+  const [roomToolsOpen, setRoomToolsOpen] = useState(false);
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const roomInfo = useRemote('/room', room.code, revision);
   const roomPermission = useRemote('/room/permissions', room.code, 0);
   const canRename = roomPermission.data?.can_rename === true;
@@ -316,6 +331,12 @@ function Workspace({ room, actor, leave, onRoomRename }) {
     }
   }, [boards.data, boards.loading, board?.id, board?.name]);
   const refresh = () => setRevision(v => v + 1);
+  useEffect(() => {
+    let last = 0;
+    const onFocus = () => { if (!document.hidden && Date.now()-last > 1000) { last=Date.now(); setRevision(v => v + 1); } };
+    window.addEventListener('focus', onFocus); document.addEventListener('visibilitychange', onFocus);
+    return () => { window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onFocus); };
+  }, []);
   const [copied, setCopied] = useState('');
   const [showLink, setShowLink] = useState(false);
   const link = invitationLink(room.code);
@@ -335,18 +356,20 @@ function Workspace({ room, actor, leave, onRoomRename }) {
     } catch (e) { if (e.name !== 'AbortError') await copyInvitation('link'); }
   }
   function selectBoard(b) {
-    setBoard(b); setError('');
+    setBoard(b); setError(''); setCreatingBoard(false); setCreatingList(false); setRoomToolsOpen(false);
+    if (window.matchMedia('(max-width: 759px)').matches) window.scrollTo(0, 0);
     setList(b.kind === 'simple' ? { id: b.list_id, name: b.name } : null);
   }
   async function action(fn) {
-    setBusy(true); setError('');
-    try { await fn(); refresh(); return true; }
+    setBusy(true); setError(''); setNotice('');
+    try { await fn(); refresh(); setNotice('Cambios guardados'); return true; }
     catch (e) { setError(e.message); return false; }
     finally { setBusy(false); }
   }
   const props = { code: room.code, revision, busy, action, refresh };
   return <>
-    <header className="room-header"><div><p className="eyebrow">TU ESPACIO COMPARTIDO</p><h1>{roomName}</h1><p className="muted">Estás usando esta sala como <strong>{actor}</strong>.</p></div><button className="secondary" disabled={busy} onClick={leave}>Volver a mis salas</button></header>
+    <header className="room-header"><div><h1>{roomName}</h1><p className="muted"><span className="sr-only">Estás usando esta sala como </span><strong>{actor}</strong></p></div><button className="secondary" disabled={busy} aria-label="Volver a mis salas" onClick={leave}>‹ Mis salas</button></header>
+    <details className="room-tools" open={roomToolsOpen} onToggle={e => setRoomToolsOpen(e.currentTarget.open)}><summary>Invitar y opciones de sala</summary>
     {canRename && <div className="room-rename-control"><RenameControl kind="room" name={roomName} busy={busy} onSave={name => action(async () => {
       const updated = await api('/room/name', { code: room.code, method: 'PUT', body: { name } });
       onRoomRename(updated);
@@ -354,29 +377,36 @@ function Workspace({ room, actor, leave, onRoomRename }) {
     <section className="invite"><div><strong>Invitá a esta sala</strong><p>Compartí el enlace o el código con personas de confianza.</p></div><div className="invite-actions"><code aria-label="Código de invitación">{room.code}</code><button className="secondary" onClick={() => copyInvitation('code')}>{copied === 'code' ? 'Código copiado' : 'Copiar código'}</button><button className="secondary" onClick={() => copyInvitation('link')}>{copied === 'link' ? 'Enlace copiado' : 'Copiar enlace'}</button>{typeof navigator.share === 'function' && <button className="secondary" onClick={shareInvitation}>Compartir enlace</button>}</div>
       <details className="invite-link-details" open={showLink} onToggle={e => setShowLink(e.currentTarget.open)}><summary>Ver enlace de invitación</summary><label>Enlace de invitación<input readOnly value={link} onFocus={e => e.target.select()}/></label></details>
     </section>
+    </details>
     {error && <p className="error" role="alert">{error}</p>}
-    <div className="workspace">
-      <aside className="panel">
+    <div className="sr-only" role="status">{busy ? 'Guardando…' : notice}</div>
+    <div className={'workspace ' + (board ? 'has-board' : 'room-overview') + (list ? ' has-list' : '')}>
+      <aside className="panel workspace-nav">
+        {board && <button className="secondary mobile-back" disabled={busy} onClick={() => { setBoard(null); setList(null); setError(''); window.scrollTo(0,0); }}>‹ Tableros</button>}
+        {board?.kind === 'multiple' && list && <button className="secondary mobile-back" disabled={busy} onClick={() => { setList(null); window.scrollTo(0,0); }}>‹ Listas</button>}
+        <div className="board-directory">
         <h2>Tableros</h2>
         <Status loading={boards.loading} error={boards.error}/>
         <nav aria-label="Tableros">{boards.data.map(b => <button key={b.id} disabled={busy} className={'nav-item ' + (board?.id === b.id ? 'selected' : '')}
           aria-pressed={board?.id === b.id} onClick={() => selectBoard(b)}>{b.name}<small>{b.kind === 'simple' ? 'Una lista' : b.kind === 'calendarized' ? 'Calendarizado' : 'Varias listas'}</small></button>)}</nav>
-        {canRename && board && <RenameControl key={board.id} kind="board" name={board.name} busy={busy} onSave={name => action(async () => {
+        {!boards.loading && !boards.error && !boards.data.length && <p className="muted">Creá tu primer tablero.</p>}
+        <details className="create-board" open={creatingBoard} onToggle={e => setCreatingBoard(e.currentTarget.open)}><summary>＋ Nuevo tablero</summary>
+        <BoardForm busy={busy || boards.loading} onSave={body => action(async () => {
+          const b = await api('/boards', { code: room.code, method: 'POST', body }); selectBoard(b);
+        })}/>
+        </details></div>
+        {canRename && board && <details className="board-tools"><summary>Opciones del tablero</summary><RenameControl key={board.id} kind="board" name={board.name} busy={busy} onSave={name => action(async () => {
           const updated = await api('/boards/' + board.id + '/name', { code: room.code, method: 'PUT', body: { name } });
           setBoard(updated);
           if (updated.kind === 'simple') setList({ id: updated.list_id, name: updated.name });
-        })}/>}
-        {!boards.loading && !boards.error && !boards.data.length && <p className="muted">Creá tu primer tablero.</p>}
-        {<BoardForm busy={busy || boards.loading} onSave={body => action(async () => {
-          const b = await api('/boards', { code: room.code, method: 'POST', body }); selectBoard(b);
-        })}/>}
-        {board?.kind === 'multiple' && <>
-          <hr/><h2>Listas</h2><Status loading={lists.loading} error={lists.error}/>
-          <nav aria-label="Listas">{lists.data.map(l => <button key={l.id} disabled={busy} className={'nav-item ' + (list?.id === l.id ? 'selected' : '')} aria-pressed={list?.id === l.id} onClick={() => { setList(l); setError(''); }}>{l.name}</button>)}</nav>
-          <NameForm key={board.id} label="Nueva lista" busy={busy || lists.loading} onSave={name => action(async () => {
-            setList(await api('/boards/' + board.id + '/lists', { code: room.code, method: 'POST', body: { name } }));
-          })}/>
-        </>}
+        })}/></details>}
+        {board?.kind === 'multiple' && <div className="list-directory">
+          <h2>Listas de {board.name}</h2><Status loading={lists.loading} error={lists.error}/>
+          <nav aria-label="Listas">{lists.data.map(l => <button key={l.id} disabled={busy} className={'nav-item ' + (list?.id === l.id ? 'selected' : '')} aria-pressed={list?.id === l.id} onClick={() => { setList(l); setError(''); setCreatingList(false); if (window.matchMedia('(max-width: 759px)').matches) window.scrollTo(0,0); }}>{l.name}</button>)}</nav>
+          <details className="create-list" open={creatingList} onToggle={e => setCreatingList(e.currentTarget.open)}><summary>＋ Nueva lista</summary><NameForm key={board.id} label="Nueva lista" busy={busy || lists.loading} onSave={name => action(async () => {
+            setList(await api('/boards/' + board.id + '/lists', { code: room.code, method: 'POST', body: { name } })); setCreatingList(false); if (window.matchMedia('(max-width: 759px)').matches) window.scrollTo(0,0);
+          })}/></details>
+        </div>}
       </aside>
       {board?.kind === 'calendarized' ? <CalendarView key={board.id} board={boards.data.find(b => b.id === board.id) || board} {...props}/> : list ? <ListView key={list.id} list={list} {...props}/> :
         <section className="panel main-panel" aria-busy={boards.loading || lists.loading}>
@@ -384,7 +414,7 @@ function Workspace({ room, actor, leave, onRoomRename }) {
           <div className="empty"><span aria-hidden="true">✓</span><h3>Lo que hacemos en común</h3><p>{board ? 'Elegí o creá una lista para anotar elementos.' : 'Elegí o creá un tablero. Para fechas y rutinas, creá uno calendarizado.'}</p></div>
         </section>}
     </div>
-    <p className="footnote">Compartí el código o enlace solo con personas de confianza. Cada cuenta tiene un identificador único. Usá Actualizar para ver cambios de otra persona.</p>
+
   </>;
 }
 
@@ -419,7 +449,7 @@ const permissionLabels = {
 function CreationPanel({ permission, loading, error, busy, onRefresh, onRequest, onCreate }) {
   const status = permission?.status;
   return <section className="panel creation-panel" data-permission-status={status || ''} aria-busy={loading}>
-    <span className="step">01 / EMPEZAR</span>
+
     <h2>Creá una sala</h2>
     <p className="muted">Un lugar para los planes de todos los días.</p>
     <Status loading={loading} error={error}/>
@@ -566,7 +596,7 @@ function App() {
   return <div className="shell">
     <div className="brand"><span aria-hidden="true">✓</span> Uruk</div>
     {room && user ? <Workspace key={room.id} room={room} actor={label} onRoomRename={setRoom} leave={() => { setRoom(null); setError(''); setCode(''); }}/> : <>
-      <header className="hero"><p className="eyebrow">MENOS MENSAJES. MÁS HECHO.</p><h1 className="hero-tagline">Pequeñas tareas en un espacio en común.</h1><p>Organizá proyectos, pendientes y rutinas con las personas que quieras.</p></header>
+      {!user && <header className="hero"><p className="eyebrow">MENOS MENSAJES. MÁS HECHO.</p><h1 className="hero-tagline">Pequeñas tareas en un espacio en común.</h1><p>Organizá proyectos, pendientes y rutinas con las personas que quieras.</p></header>}
       {invitation && <section className="panel invitation-notice" aria-label="Invitación a una sala">
         <strong>¡Te invitaron a una sala!</strong><p>{user ? (busy ? 'Ingresando a la sala…' : 'Podés volver a intentar ingresar con este enlace.') : 'Creá tu cuenta o iniciá sesión y entrarás automáticamente a la sala.'}</p>
         <div className="invitation-notice-actions">{user && !busy && <button className="secondary" onClick={() => joinInvitation(invitation)}>Reintentar invitación</button>}<button className="text-button" disabled={busy} onClick={cancelInvitation}>Cancelar invitación</button></div>
@@ -575,10 +605,10 @@ function App() {
       {checking ? <p role="status">Cargando tu sesión…</p> : !user ? <AuthForm key={invitation ? 'invited' : 'normal'} busy={busy} onAuth={authenticate} invited={!!invitation}/> : <>
         <div className="account-header"><p>Hola, <strong>{label}</strong></p><div className="account-actions">{permission?.is_admin && !permissionLoading && <button className="secondary admin-toggle" disabled={busy} onClick={() => setAdminOpen(v => !v)}>{adminOpen ? 'Mis salas' : 'Administrar permisos'}</button>}<button className="secondary" disabled={busy} onClick={logout}>Cerrar sesión</button></div></div>
         {adminOpen && permission?.is_admin ? <AdminDashboard onClose={() => setAdminOpen(false)}/> : <>
-        {!!rooms.length && <section className="panel my-rooms"><h2>Mis salas</h2><div className="room-grid">{rooms.map(r => <button className="nav-item" key={r.id} disabled={busy} onClick={()=>{setRoom(r);cancelInvitation();}}>{r.name}<small>Abrir sala</small></button>)}</div></section>}
+        <section className="panel my-rooms"><h1>Mis salas</h1>{!rooms.length && <p className="muted">Todavía no tenés salas. Creá una o unite con un código de invitación.</p>}<div className="room-grid">{rooms.map(r => <button className="nav-item" key={r.id} disabled={busy} onClick={()=>{setRoom(r);cancelInvitation();}}>{r.name}<small>Abrir sala</small></button>)}</div></section>
         <div className="entry-grid">
           <CreationPanel permission={permission} loading={permissionLoading} error={permissionError} busy={busy} onRefresh={refreshPermission} onRequest={requestCreation} onCreate={name => enter('/rooms', { name })}/>
-          <section className="panel"><span className="step">02 / SUMARSE</span><h2>¿Ya te invitaron?</h2><p className="muted">Ingresá el código que te compartieron. Las salas anteriores siguen disponibles con sus códigos.</p><form onSubmit={e => { e.preventDefault(); enter('/rooms/join', { code: code.trim() }); }}><label>Código de sala<input required maxLength={32} autoCapitalize="characters" autoComplete="off" spellCheck={false} value={code} onChange={e => setCode(e.target.value.toUpperCase())} placeholder="ABCDEFGHIJ"/></label><button disabled={busy || !code.trim()}>Entrar a la sala</button></form></section>
+          <section className="panel"><h2>Unirse a una sala</h2><p className="muted">Ingresá el código de invitación.</p><form onSubmit={e => { e.preventDefault(); enter('/rooms/join', { code: code.trim() }); }}><label>Código de sala<input required maxLength={32} autoCapitalize="characters" autoComplete="off" spellCheck={false} value={code} onChange={e => setCode(e.target.value.toUpperCase())} placeholder="ABCDEFGHIJ"/></label><button disabled={busy || !code.trim()}>Entrar a la sala</button></form></section>
         </div><p className="footnote">Tu sesión identifica tus cambios. Compartí el código o enlace de las salas únicamente con personas de confianza. Conservá la contraseña: todavía no hay una recuperación automática.</p></>}
       </>}
     </>}
