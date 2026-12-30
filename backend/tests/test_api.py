@@ -211,6 +211,27 @@ class APITest(unittest.TestCase):
         for body in [{'title': ' '}, {'title': 'X', 'start_date': '2026-12-24'}, {'title': 'X', 'recurrence': 'daily'}]:
             self.assertEqual(self.request(path, 'POST', body, self.code)[0], 422)
 
+    def test_item_quantities_round_trip_and_validation(self):
+        path = '/lists/' + str(self.list['id']) + '/items'
+        for quantity, unit in [(0, 'Un'), (-2, 'Kg'), (1.5, 'Un'), (2, 'L'), (True, 'Un'),
+                               ('2', 'Kg'), (float('inf'), 'Kg'), (float('nan'), 'Gr')]:
+            status, _ = self.request(path, 'POST', {'title': 'Pan', 'quantity': quantity, 'unit': unit}, self.code)
+            self.assertEqual(status, 422, (quantity, unit))
+        status, item = self.request(path, 'POST', {'title': 'Pan', 'quantity': 1.25, 'unit': 'Kg'}, self.code)
+        self.assertEqual(status, 201)
+        self.assertEqual((item['quantity'], item['unit']), (1.25, 'Kg'))
+        base = '/items/' + str(item['id'])
+        self.assertEqual(self.request(base, 'PATCH', {'unit': 'Un'}, self.code)[0], 422)
+        status, item = self.request(base, 'PATCH', {'quantity': 1250.5, 'unit': 'Gr'}, self.code)
+        self.assertEqual(status, 200)
+        self.assertEqual((item['quantity'], item['unit']), (1250.5, 'Gr'))
+        self.assertEqual(self.request(base, 'PATCH', {'quantity': 1250.5}, self.code)[0], 200)
+        self.assertEqual(self.request(path, code=self.code)[1], [item])
+        self.assertEqual(self.request(base + '/completion', 'PUT', {'completed': True}, self.code)[1]['unit'], 'Gr')
+        events = self.request(base + '/history', code=self.code)[1]
+        self.assertEqual([(e['event_type'], e['quantity'], e['unit']) for e in events],
+                         [('completion', 1250.5, 'Gr'), ('updated', 1250.5, 'Gr'), ('created', 1.25, 'Kg')])
+
     def test_item_timestamp_history_idempotence_and_reopen(self):
         _, item = self.request('/lists/' + str(self.list['id']) + '/items', 'POST', {'title': 'Pan'}, self.code)
         path = '/items/' + str(item['id']) + '/completion'

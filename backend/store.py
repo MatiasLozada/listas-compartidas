@@ -1,4 +1,5 @@
 """Domain layer independent of HTTP. Calendar dates are ISO dates; timestamps UTC."""
+from math import isfinite
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -225,11 +226,48 @@ class Store:
             return [self.item_dict(r) for r in db.execute(
                 'SELECT * FROM items WHERE list_id=? ORDER BY completed_at IS NOT NULL, id', (list_id,))]
 
-    def create_item(self, room_id, list_id, title, actor=None, actor_id=None):
+    @staticmethod
+    def validate_item_quantity(quantity, unit):
+        if unit not in ('Un', 'Kg', 'Gr'):
+            raise DomainError('Unidad inválida.', 422)
+        if (isinstance(quantity, bool) or not isinstance(quantity, (int, float))
+                or not isfinite(quantity) or quantity <= 0):
+            raise DomainError('La cantidad debe ser un número positivo y finito.', 422)
+        if unit == 'Un' and quantity % 1 != 0:
+            raise DomainError('La cantidad en unidades debe ser un número entero.', 422)
+
+    @staticmethod
+    def record_item_event(db, item_id, completed, changed, actor, actor_id, quantity, unit, event_type):
+        db.execute(
+            'INSERT INTO item_history(item_id,completed,changed_at,actor,actor_id,quantity,unit,event_type)'
+            ' VALUES (?,?,?,?,?,?,?,?)',
+            (item_id, int(completed), changed, actor, actor_id, quantity, unit, event_type))
+
+    def create_item(self, room_id, list_id, title, actor=None, actor_id=None, *,
+                    quantity=1, unit='Un', record_creation=False):
+        self.validate_item_quantity(quantity, unit)
         with self.connect() as db:
             self.owned(db, 'lists', list_id, room_id)
-            c = db.execute('INSERT INTO items(list_id,title,created_at,created_by,created_by_id) VALUES (?,?,?,?,?)', (list_id, title, now(), actor, actor_id))
+            created = now()
+            c = db.execute(
+                'INSERT INTO items(list_id,title,created_at,created_by,created_by_id,quantity,unit) VALUES (?,?,?,?,?,?,?)',
+                (list_id, title, created, actor, actor_id, quantity, unit))
+            if record_creation:
+                self.record_item_event(db, c.lastrowid, False, created, actor, actor_id, quantity, unit, 'created')
             return self.item_dict(self.owned(db, 'items', c.lastrowid, room_id))
+
+    def update_item_quantity(self, room_id, item_id, changes, actor=None, actor_id=None):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            item = self.owned(db, 'items', item_id, room_id)
+            quantity, unit = changes.get('quantity', item['quantity']), changes.get('unit', item['unit'])
+            self.validate_item_quantity(quantity, unit)
+            if (quantity, unit) != (item['quantity'], item['unit']):
+                db.execute('UPDATE items SET quantity=?, unit=? WHERE id=?', (quantity, unit, item_id))
+                self.record_item_event(db, item_id, bool(item['completed_at']), now(), actor, actor_id,
+                                       quantity, unit, 'updated')
+                item = self.owned(db, 'items', item_id, room_id)
+            return self.item_dict(item)
 
     def complete_item(self, room_id, item_id, completed, actor=None, actor_id=None):
         with self.connect() as db:
@@ -241,12 +279,12 @@ class Store:
                 item['completed_by'] = actor if completed else None
                 item['completed_by_id'] = actor_id if completed else None
                 db.execute('UPDATE items SET completed_at=?,completed_by=?,completed_by_id=? WHERE id=?', (item['completed_at'], item['completed_by'], item['completed_by_id'], item_id))
-                db.execute('INSERT INTO item_history(item_id,completed,changed_at,actor,actor_id) VALUES (?,?,?,?,?)',
-                           (item_id, int(completed), changed, actor, actor_id))
+                self.record_item_event(db, item_id, completed, changed, actor, actor_id,
+                                       item['quantity'], item['unit'], 'completion')
             return self.item_dict(item)
 
     def item_history(self, room_id, item_id):
         with self.connect() as db:
             self.owned(db, 'items', item_id, room_id)
             return [dict(r) for r in db.execute(
-                'SELECT completed,changed_at,actor,actor_id FROM item_history WHERE item_id=? ORDER BY id DESC', (item_id,))]
+                'SELECT completed,changed_at,actor,actor_id,quantity,unit,event_type FROM item_history WHERE item_id=? ORDER BY id DESC', (item_id,))]

@@ -31,13 +31,14 @@ def verify(path):
     backup(original,candidate)
     store=Store(candidate)
     after_version,_,_,after=snapshot(candidate,tables,cols)
-    assert after_version==7
+    assert after_version==8
     old_board_ids={r[0] for r in before['boards']}
     after['boards']=[r for r in after['boards'] if r[0] in old_board_ids]
     assert after==before
     assert store.migration_backup and snapshot(store.migration_backup,tables,cols)==(version,tables,cols,before)
     with store.connect() as db:
-        assert db.execute('SELECT COUNT(*) FROM room_owners').fetchone()[0] == 0
+        if version < 7:
+            assert db.execute('SELECT COUNT(*) FROM room_owners').fetchone()[0] == 0
         if version==3:
             for table,column in [('items','created_by_id'),('items','completed_by_id'),('item_history','actor_id'),('scheduled_events','created_by_id'),('scheduled_completions','completed_by_id'),('scheduled_history','actor_id')]:
                 assert not db.execute(f'SELECT 1 FROM {table} WHERE {column} IS NOT NULL').fetchone()
@@ -50,7 +51,7 @@ def verify(path):
             SELECT 1 FROM boards b JOIN calendar_boards cb ON cb.board_id=b.id
             WHERE b.room_id=e.room_id AND cb.has_legacy_events=1)''').fetchone()
     assert Store(candidate).migration_backup is None
-    return {'source_version':version,'candidate_version':7,'all_previous_rows_preserved':True,
+    return {'source_version':version,'candidate_version':8,'all_previous_rows_preserved':True,
             'counts':{t:len(rows) for t,rows in before.items()},
             'integrity_check':'ok','foreign_key_errors':0,'legacy_actor_ids_preserved':True,'tested_copy_only':True}
 

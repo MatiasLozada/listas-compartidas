@@ -173,7 +173,7 @@ class BetaTest(unittest.TestCase):
 
     def test_v6_migration_preserves_existing_data_and_unknown_ownership(self):
         old_path=Path(self.temp.name)/'v6.sqlite3'
-        with patch('backend.migrations.migrate_room_owners'):
+        with patch('backend.migrations.migrate_room_owners'), patch('backend.migrations.migrate_item_quantities'):
             prior=Store(old_path)
         u=Identity(prior).register('legacy','test password 123','Legacy')['user']
         r=prior.create_room('Sala antigua')
@@ -183,7 +183,7 @@ class BetaTest(unittest.TestCase):
         self.assertEqual(before[0],6)
         upgraded=Store(old_path)
         self.assertEqual(snapshot(upgraded.migration_backup),before)
-        self.assertEqual(snapshot(old_path,before[1],before[2]),(7,*before[1:]))
+        self.assertEqual(snapshot(old_path,before[1],before[2]),(8,*before[1:]))
         with upgraded.connect() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM room_owners').fetchone()[0],0)
         self.assertFalse(CreationPermissions(upgraded).room_permissions(u['id'],r['id'])['can_rename'])
@@ -207,7 +207,7 @@ class BetaTest(unittest.TestCase):
 
     def test_v5_copy_and_backup_preserve_rows(self):
         other = Path(self.temp.name) / "v5.sqlite3"
-        with patch("backend.migrations.migrate_beta"), patch("backend.migrations.migrate_room_owners"):
+        with patch("backend.migrations.migrate_beta"), patch("backend.migrations.migrate_room_owners"), patch("backend.migrations.migrate_item_quantities"):
             old = Store(other)
         account = Identity(old).register("previous", PASSWORD, "Previous")
         room = old.create_room("Previous")
@@ -217,10 +217,10 @@ class BetaTest(unittest.TestCase):
         upgraded = Store(other)
         self.assertEqual(snapshot(upgraded.migration_backup), before)
         after = snapshot(other, before[1], before[2])
-        self.assertEqual(after, (7, *before[1:]))
+        self.assertEqual(after, (8, *before[1:]))
         self.assertEqual(Identity(upgraded).authenticate(account["token"]), account["user"])
         self.assertEqual(Identity(upgraded).memberships(account["user"]["id"]), [room])
-        self.assertIn(".pre-v7-", upgraded.migration_backup.name)
+        self.assertIn(".pre-v8-", upgraded.migration_backup.name)
         self.assertIsNone(Store(other).migration_backup)
 
 if __name__ == "__main__":

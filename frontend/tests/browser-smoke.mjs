@@ -138,6 +138,28 @@ async function button(page, text) {
     element.click();
   })()`);
 }
+async function touchSwipe(page, selector, dx, dy) {
+  await page.send('Page.bringToFront');
+  const point = await page.eval(`(() => {
+    const card = document.querySelector(${q(selector)});
+    if (!card) throw new Error('Swipe target not found: ' + ${q(selector)});
+    card.scrollIntoView({block:'center',inline:'nearest'});
+    const r = card.getBoundingClientRect();
+    const x = Math.round(r.left + (${dx} > 0 ? 26 : ${dx} < 0 ? r.width - 26 : r.width/2));
+    const y = Math.round(r.top + 8);
+    const hit=document.elementFromPoint(x,y);
+    if (!card.contains(hit) || hit.closest('button,input,a,select,textarea')) throw new Error('Swipe coordinate outside non-interactive target: ' + hit?.outerHTML?.slice(0,250));
+    return {x,y};
+  })()`);
+  const eventPoint = (x,y) => ({x,y,id:1,radiusX:3,radiusY:3,force:1});
+  await page.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[eventPoint(point.x,point.y)]});
+  for (let step=1;step<=4;step++) {
+    await delay(40);
+    await page.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[eventPoint(Math.round(point.x+dx*step/4),Math.round(point.y+dy*step/4))]});
+  }
+  await page.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await delay(300);
+}
 const idle = page => page.wait("document.querySelector('.main-panel')?.getAttribute('aria-busy') === 'false'");
 async function screenshot(page, name) {
   // Headless Chromium may stall when capturing an inactive tab after emulation.
@@ -237,35 +259,96 @@ try {
   await click(first, '.board-form button');
   await first.wait("document.querySelector('.item-form')");
   await idle(first);
-  assert.equal(await first.eval("document.querySelectorAll('.main-panel input[type=date], .main-panel select:not(.sort-field select)').length"), 0);
+  assert.equal(await first.eval("document.querySelectorAll('.main-panel input[type=date], .main-panel select:not(.sort-field select):not([aria-label=Unidad])').length"), 0);
   assert.equal(await first.eval("!!document.querySelector('nav[aria-label=Listas]')"), false);
-  await setValue(first, '.item-form input', 'Pan');
+  assert.equal(await first.eval("document.querySelector('.item-form [aria-label=Cantidad]').value"), '1');
+  assert.equal(await first.eval("document.querySelector('.item-form [aria-label=Unidad]').value"), 'Un');
+  assert.deepEqual(await first.eval("[...document.querySelectorAll('.item-form [aria-label=Unidad] option')].map(e=>e.value)"),['Un','Kg','Gr']);
+  await setValue(first, '.item-form input[name=title]', 'Pan');
   await button(first, 'Agregar elemento');
   await first.wait("document.querySelector('.task-check span')?.textContent === 'Pan'");
   await idle(first);
+  assert.equal(await first.eval("document.querySelector('.item-quantity').textContent.trim()"),'1 Un');
+  assert.equal(await first.eval("document.querySelector('.task').innerText.includes('Anotado por')"),false);
   await click(first, '.task input');
   await first.wait("!document.querySelector('.task')");
   await idle(first);
   await button(first, 'Hechos');
   await first.wait("document.querySelector('.task input')?.checked === true");
   assert.match(await first.eval("document.querySelector('.task').innerText"), /Realizado el .* por Matías/);
-  assert.match(await first.eval("document.querySelector('.task').innerText"), /Anotado por Matías \(@matias-a\)/);
+  assert.equal(await first.eval("document.querySelector('.task').innerText.includes('Anotado por')"),false);
   await click(first, '.task .text-button');
   await first.wait("document.querySelectorAll('.history li').length === 1");
+  assert.equal(await first.eval("!!document.querySelector('.task + .item-history-inline, .task .item-history-inline')"),true);
+  assert.match(await first.eval("document.querySelector('.item-history-inline').innerText"), /Anotado por Matías \(@matias-a\)/);
+  assert.equal(await first.eval("(document.querySelector('.main-panel').innerText.match(/Anotado por/g)||[]).length"),1);
   await click(first, '.task input');
   await first.wait("!document.querySelector('.task')");
   await idle(first);
+  await first.wait("document.querySelector('.item-history-inline .history')?.textContent.includes('Pan') && document.querySelectorAll('.history li').length===2");
   await button(first, 'Pendientes');
   await first.wait("document.querySelector('.task-check span')?.textContent === 'Pan'");
+  await first.wait("!!document.querySelector('.task + .item-history-inline, .task .item-history-inline')");
   await click(first, '.task input');
   await first.wait("!document.querySelector('.task')");
   await idle(first);
   await first.wait("document.querySelectorAll('.history li').length === 3");
-  await setValue(first, '.item-form input', 'Leche');
+  // Selected history is above tasks when its card has moved away from this tab.
+  assert.equal(await first.eval("document.querySelector('.item-history-inline').getBoundingClientRect().top <= document.querySelector('.tasks').getBoundingClientRect().top"),true);
+  await button(first,'Hechos');
+  await first.wait("document.querySelector('.task-check span')?.textContent==='Pan'");
+  await click(first,'.task .text-button');
+  await first.wait("!document.querySelector('.item-history-inline')");
+  await button(first,'Pendientes');
+  await setValue(first, '.item-form input[name=title]', 'Leche');
+  await setValue(first, '.item-form [aria-label=Cantidad]', '1.5');
+  await setValue(first, '.item-form [aria-label=Unidad]', 'Kg');
   await button(first, 'Agregar elemento');
   await first.wait("document.querySelector('.task-check span')?.textContent === 'Leche'");
   await idle(first);
-  pass('Tablero simple directo: elementos sin fecha, Pendientes/Hechos, timestamp e historial al desmarcar');
+  assert.equal(await first.eval("document.querySelector('.item-quantity').textContent.trim()"),'1,5 Kg');
+  assert.equal(await first.eval("document.querySelector('.item-form [aria-label=Cantidad]').value"),'1');
+  assert.equal(await first.eval("document.querySelector('.item-form [aria-label=Unidad]').value"),'Un');
+  pass('Tablero simple: cantidades y unidades (por defecto 1 Un, decimal 1,5 Kg, opción Gr), Pendientes/Hechos e historial de autor único');
+  // A real CDP touch stream is used, not synthetic React or DOM toggles.
+  await first.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await first.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+  // Keep the selected card's title separate from the quantity badge.
+  const leche = ".task .item-swipe";
+  for (const [dx,dy] of [[15,0],[-120,0],[12,105]]) {
+    await touchSwipe(first,leche,dx,dy);
+    await idle(first);
+    assert.equal(await first.eval("document.querySelector('.task-check span')?.textContent==='Leche' && !document.querySelector('.task input').checked"),true);
+  }
+  await first.eval("window.__touchTrace=[]; for(const name of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture','touchstart','touchmove','touchend','touchcancel']) document.addEventListener(name,e=>window.__touchTrace.push({name,x:e.clientX,y:e.clientY,primary:e.isPrimary,pointer:e.pointerType,target:e.target.className}),{capture:true,once:false});");
+  await touchSwipe(first,leche,120,0);
+  try { await first.wait("!document.querySelector('.task')"); }
+  catch (e) { console.log('TOUCH TRACE', JSON.stringify(await first.eval('window.__touchTrace'))); await screenshot(first,'swipe-failure'); throw e; }
+  await first.eval("window.__touchTrace=[]");
+  await idle(first);
+  await button(first,'Hechos'); await first.wait("document.querySelectorAll('.task').length===2"); await idle(first);
+  assert.equal(await first.eval("document.querySelector('.task:nth-child(2) .item-quantity').textContent.trim()"),'1,5 Kg');
+  const lecheDone = ".task:nth-child(2) .item-swipe";
+  for (const [dx,dy] of [[-15,0],[120,0],[12,105]]) {
+    await touchSwipe(first,lecheDone,dx,dy);
+    await idle(first);
+    assert.equal(await first.eval("document.querySelector('.task:nth-child(2) .task-check span')?.textContent==='Leche' && document.querySelector('.task:nth-child(2) input').checked"),true);
+  }
+  await touchSwipe(first,lecheDone,-120,0);
+  await first.wait("document.querySelectorAll('.task').length===1"); await idle(first);
+  await button(first,'Pendientes');
+  await first.wait("document.querySelector('.task-check span')?.textContent==='Leche'"); await idle(first);
+  assert.equal(await first.eval("document.querySelector('.task input').checked"),false);
+  await click(first,'.task .text-button');
+  await first.wait("document.querySelector('.item-history-inline .history')?.textContent.includes('Leche') && document.querySelectorAll('.history li').length===2");
+  for (const width of [390,320]) {
+    await first.send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});
+    assert.equal(await first.eval('document.documentElement.scrollWidth <= window.innerWidth'),true);
+    await screenshot(first,'historial-inline-movil-'+width);
+  }
+  await first.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+  await first.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+  pass('Gestos táctiles reales: deslizar a la derecha completa, izquierda reabre; gestos cortos, dirección incorrecta y verticales no cambian estado; historial inline responsive');
 
   await setValue(first, '.board-form input', 'Trabajo');
   await setValue(first, '.board-form select', 'multiple');
@@ -276,7 +359,7 @@ try {
   await click(first, 'aside .inline-form button');
   await first.wait("document.querySelector('.item-form')");
   await idle(first);
-  await setValue(first, '.item-form input', 'Preparar demo');
+  await setValue(first, '.item-form input[name=title]', 'Preparar demo');
   await button(first, 'Agregar elemento');
   await first.wait("document.querySelector('.task-check span')?.textContent === 'Preparar demo'");
   await idle(first);
@@ -312,6 +395,7 @@ try {
   await button(second, 'Hechos');
   await second.wait("document.querySelectorAll('.task').length === 2");
   assert.match(await second.eval("document.querySelector('.task').innerText"), /Matías/);
+  assert.deepEqual(await second.eval("[...document.querySelectorAll('.task .item-quantity')].map(e=>e.textContent.trim())"),['1 Un','1,5 Kg']);
   await click(second, '.task:nth-child(2) input');
   await second.wait("document.querySelectorAll('.task').length === 1");
   await idle(second);
@@ -328,9 +412,15 @@ try {
   await click(second,'.view-switch button:first-child');
   await second.wait("document.querySelectorAll('.workflow-lane').length === 2");
   assert.deepEqual(await second.eval("[...document.querySelectorAll('.lane-count')].map(e=>e.textContent)"),['0','2']);
+  await click(second,'.lane-done .task .text-button');
+  await second.wait("document.querySelector('.item-history-panel .history')?.textContent.includes('Pan')");
+  assert.equal(await second.eval("!!document.querySelector('.item-history-panel') && !document.querySelector('.item-history-panel').closest('.workflow-lane')"),true);
+  assert.equal(await second.eval("document.querySelectorAll('.workflow-lane').length"),2);
+  assert.equal(await second.eval("document.querySelector('.item-history-panel').getBoundingClientRect().left >= document.querySelector('.lane-done').getBoundingClientRect().right - 1"),true);
   await click(second,'.lane-done .task input'); await second.wait("document.querySelectorAll('.lane-pending .task').length===1");
   await idle(second);
-  await screenshot(second,'tablero-escritorio');
+  await second.wait("document.querySelector('.item-history-panel .history')?.textContent.includes('Pan') && document.querySelectorAll('.item-history-panel .history li').length>=4");
+  await screenshot(second,'tablero-escritorio-historial');
   await setValue(second,'.search-field input','no existe');
   assert.equal(await second.eval("document.querySelectorAll('.workflow-lane .task').length"),0);
   await setValue(second,'.search-field input','');

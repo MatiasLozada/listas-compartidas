@@ -23,7 +23,7 @@ def snapshot(path, columns=None):
 
 def assert_upgraded(path, cols, before):
     version, _, rows = snapshot(path, cols)
-    assert version == 7
+    assert version == 8
     ids = {r[0] for r in before['boards']}
     rows['boards'] = [r for r in rows['boards'] if r[0] in ids]
     assert rows == before
@@ -54,7 +54,7 @@ def verify_then_upgrade(path, apply=False, port=8000):
         actual=Store(path)
         assert_upgraded(path,cols,before)
         assert actual.migration_backup and snapshot(actual.migration_backup,cols)==(2,cols,before)
-    return {'source_version':version,'verified_version':7,'live_upgraded':apply,
+    return {'source_version':version,'verified_version':8,'live_upgraded':apply,
             'counts_preserved':{t:len(rows) for t,rows in before.items()},
             'integrity_check':'ok','foreign_key_errors':0,'old_authors_unknown':True,
             'backup':str(original),'candidate':str(candidate)}

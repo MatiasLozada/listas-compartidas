@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-VERSION = 7
+VERSION = 8
 
 STATEMENTS = [
     """CREATE TABLE scheduled_events (
@@ -43,12 +43,12 @@ def migrate(db, path):
         raise RuntimeError('La base pertenece a una versión más nueva. No se modificó.')
     if version == VERSION:
         return
-    if version not in (0, 1, 2, 3, 4, 5, 6):
+    if version not in (0, 1, 2, 3, 4, 5, 6, 7):
         raise RuntimeError('Versión de base no compatible.')
     if db.execute('PRAGMA foreign_key_check').fetchone():
         raise RuntimeError('La base tiene referencias inválidas; se canceló la migración.')
     backup_path = None
-    if version in (5, 6) or db.execute('SELECT EXISTS(SELECT 1 FROM rooms)').fetchone()[0]:
+    if version in (5, 6, 7) or db.execute('SELECT EXISTS(SELECT 1 FROM rooms)').fetchone()[0]:
         folder = Path(path).resolve().parent / 'backups'
         folder.mkdir(exist_ok=True)
         name = Path(path).name + f'.pre-v{VERSION}-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid4().hex + '.sqlite3'
@@ -62,23 +62,30 @@ def migrate(db, path):
         finally:
             target.close()
             source.close()
+    if version == 7:
+        migrate_item_quantities(db)
+        return backup_path
     if version == 6:
         migrate_room_owners(db)
+        migrate_item_quantities(db)
         return backup_path
     if version == 5:
         migrate_beta(db)
         migrate_room_owners(db)
+        migrate_item_quantities(db)
         return backup_path
     if version == 4:
         migrate_board_hierarchy(db)
         migrate_beta(db)
         migrate_room_owners(db)
+        migrate_item_quantities(db)
         return backup_path
     if version == 3:
         migrate_uruk(db)
         migrate_board_hierarchy(db)
         migrate_beta(db)
         migrate_room_owners(db)
+        migrate_item_quantities(db)
         return backup_path
     if version == 2:
         migrate_authorship(db)
@@ -86,6 +93,7 @@ def migrate(db, path):
         migrate_board_hierarchy(db)
         migrate_beta(db)
         migrate_room_owners(db)
+        migrate_item_quantities(db)
         return backup_path
 
     db.execute("ALTER TABLE boards ADD COLUMN kind TEXT NOT NULL DEFAULT 'multiple' CHECK(kind IN ('simple','multiple'))")
@@ -119,6 +127,7 @@ def migrate(db, path):
     migrate_board_hierarchy(db)
     migrate_beta(db)
     migrate_room_owners(db)
+    migrate_item_quantities(db)
     return backup_path
 
 
@@ -174,3 +183,13 @@ def migrate_room_owners(db):
     if db.execute('PRAGMA foreign_key_check').fetchone():
         raise RuntimeError('La migración de propietarios produjo referencias inválidas.')
     db.execute('INSERT INTO schema_migrations VALUES (?,?)', (7, datetime.now(timezone.utc).isoformat()))
+
+
+def migrate_item_quantities(db):
+    db.execute("ALTER TABLE items ADD COLUMN quantity REAL NOT NULL DEFAULT 1 CHECK(quantity > 0)")
+    db.execute("ALTER TABLE items ADD COLUMN unit TEXT NOT NULL DEFAULT 'Un' CHECK(unit IN ('Un','Kg','Gr'))")
+    db.execute("ALTER TABLE item_history ADD COLUMN quantity REAL NOT NULL DEFAULT 1 CHECK(quantity > 0)")
+    db.execute("ALTER TABLE item_history ADD COLUMN unit TEXT NOT NULL DEFAULT 'Un' CHECK(unit IN ('Un','Kg','Gr'))")
+    db.execute("""ALTER TABLE item_history ADD COLUMN event_type TEXT NOT NULL DEFAULT 'completion'
+                  CHECK(event_type IN ('completion','created','updated'))""")
+    db.execute('INSERT INTO schema_migrations VALUES (?,?)', (8, datetime.now(timezone.utc).isoformat()))

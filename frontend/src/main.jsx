@@ -48,16 +48,23 @@ function History({ task, kind, code, revision }) {
     setEvents(null);
     setError('');
     api('/' + kind + '/' + task.id + '/history', { code, signal: controller.signal })
-      .then(setEvents).catch(e => { if (e.name !== 'AbortError') setError(e.message); });
+      .then(data => { if (!controller.signal.aborted) setEvents(data); })
+      .catch(e => { if (e.name !== 'AbortError' && !controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
   }, [task.id, kind, code, revision]);
+  const creation = kind === 'items' ? events?.find(e => e.event_type === 'created') : null;
+  const changes = events?.filter(e => e.event_type !== 'created');
   return <div className="history" aria-live="polite">
     <strong>Historial · {task.title}</strong>
+    {kind === 'items' && <p className="history-creation">Anotado por {authorLabel(creation?.actor || task.created_by,creation?.actor_id || task.created_by_id)}
+      {(creation?.changed_at || task.created_at) && <> el {stamp(creation?.changed_at || task.created_at)}</>}
+    </p>}
     {error && <p role="alert">{error}</p>}
-    {!events && !error && <p>Cargando historial…</p>}
-    {events?.length === 0 && <p>Todavía no hay marcas.</p>}
-    {events?.length > 0 && <ol>{events.map((e, i) => <li key={i}>
-      {e.completed ? 'Marcada' : 'Desmarcada'} el {stamp(e.changed_at)} por {authorLabel(e.actor,e.actor_id)}
+    {!events && !error && <p>Cargando historial.</p>}
+    {changes?.length === 0 && <p>Todavía no hay cambios.</p>}
+    {changes?.length > 0 && <ol>{changes.map((e, i) => <li key={i}>
+      {e.event_type === 'updated' ? 'Cantidad actualizada' : e.completed ? 'Marcada' : 'Desmarcada'} el {stamp(e.changed_at)} por {authorLabel(e.actor,e.actor_id)}
+      {e.event_type === 'updated' && e.quantity != null && <span>{quantityLabel(e.quantity, e.unit)}</span>}
       <span>{e.occurrence_date ? <>Ocurrencia: {dayLabel(e.occurrence_date)}</> : null}</span>
     </li>)}</ol>}
   </div>;
@@ -133,26 +140,101 @@ function WorkflowLane({status,label,count,children,empty,loading}) {
   </section>;
 }
 
+const quantityLabel = (quantity = 1, unit = 'Un') =>
+  new Intl.NumberFormat('es-AR', {maximumFractionDigits: 12}).format(quantity ?? 1) + ' ' + (unit || 'Un');
+
+function ItemHistoryPanel({ item, code, revision, close, inline = false }) {
+  const panel = useRef(null);
+  useEffect(() => {
+    if (inline) panel.current?.scrollIntoView({block:'nearest'});
+  }, [item.id, inline]);
+  return <section className={inline ? 'item-history-inline' : 'item-history-panel'} ref={panel} aria-label={'Historial de ' + item.title}>
+    <div className="item-history-header"><h3>Actividad</h3><button type="button" className="text-button" onClick={close}>Cerrar historial</button></div>
+    <History task={item} kind="items" code={code} revision={revision}/>
+  </section>;
+}
+
+// Horizontal gestures complement the checkbox, never replace it. Vertical touch
+// scrolling stays native, and a short, diagonal or opposite swipe does nothing.
+function ItemCard({ item, blocked, showHistory, historyOpen, children, complete }) {
+  const pointer = useRef(null);
+  const suppressClick = useRef(0);
+  const [drag, setDrag] = useState(0);
+  const right = !item.completed;
+  const start = e => {
+    if (!e.isPrimary) return;
+    suppressClick.current = 0;
+    if (blocked || e.pointerType !== 'touch' || e.target.closest('button,input,a,select,textarea')) return;
+    pointer.current = {id:e.pointerId,x:e.clientX,y:e.clientY,horizontal:false,cancelled:false};
+  };
+  const move = e => {
+    const p = pointer.current;
+    if (!p || p.id !== e.pointerId || p.cancelled) return;
+    const dx=e.clientX-p.x, dy=e.clientY-p.y;
+    if (!p.horizontal) {
+      if (Math.abs(dy)>10 && Math.abs(dy)>=Math.abs(dx)) { p.cancelled=true; setDrag(0); return; }
+      if (Math.abs(dx)<10 || Math.abs(dx)<Math.abs(dy)*1.25) return;
+      p.horizontal=true;
+      suppressClick.current=Date.now()+650;
+    }
+    const allowed=right ? Math.max(0,dx) : Math.min(0,dx);
+    setDrag(Math.max(-104,Math.min(104,allowed)));
+  };
+  const finish = (e, cancelled = false) => {
+    const p=pointer.current;
+    if (!p || p.id!==e.pointerId) return;
+    pointer.current=null;
+    setDrag(0);
+    if (p.horizontal) suppressClick.current=Date.now()+650;
+    const dx=e.clientX-p.x, dy=e.clientY-p.y;
+    if (!cancelled && !p.cancelled && p.horizontal && !blocked && Math.abs(dx)>=64 &&
+        Math.abs(dx)>=Math.abs(dy)*1.4 && (right ? dx>0 : dx<0)) complete(!item.completed);
+  };
+  return <article className={'task item-card ' + (item.completed ? 'done' : '')} data-item-id={item.id}>
+    <div className={'item-swipe ' + (right ? 'swipe-complete' : 'swipe-reopen')}
+      onPointerDown={start} onPointerMove={move} onPointerUp={e=>finish(e)}
+      onPointerCancel={e=>finish(e,true)}
+      onClickCapture={e=>{ if(Date.now()<suppressClick.current){e.preventDefault();e.stopPropagation();suppressClick.current=0;} }}>
+      <div className="swipe-feedback" aria-hidden="true">{drag!==0 && <span>{right?'✓ Hecho':'↶ Pendiente'}</span>}</div>
+      <div className={'item-swipe-content' + (drag!==0?' dragging':'')} style={{transform:drag ? 'translateX('+drag+'px)' : undefined}}>
+        <div className="item-main-row">
+          <label className="task-check"><input type="checkbox" checked={item.completed} disabled={blocked}
+            onChange={e=>complete(e.target.checked)}/><span>{item.title}</span></label>
+          <span className="item-quantity" aria-label={'Cantidad: ' + quantityLabel(item.quantity,item.unit)}>{quantityLabel(item.quantity,item.unit)}</span>
+        </div>
+        {item.completed_at && <p className="muted">Realizado el {stamp(item.completed_at)} por {authorLabel(item.completed_by,item.completed_by_id)}</p>}
+        <button type="button" className="text-button" aria-expanded={historyOpen} onClick={showHistory}>Ver historial</button>
+      </div>
+    </div>
+    {children}
+  </article>;
+}
+
 function ListView({ list, code, revision, busy, action, refresh }) {
   const { data: items, loading, error } = useRemote('/lists/' + list.id + '/items', code, revision);
   const [tab, setTab] = useState('pending');
   const [title, setTitle] = useState('');
+  const [quantity,setQuantity] = useState('1');
+  const [unit,setUnit] = useState('Un');
   const [history, setHistory] = useState(null);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState('default');
   const layout = useBoardLayout();
   const blocked = busy || loading;
+  const amount=Number(quantity);
+  const validQuantity=quantity.trim()!=='' && Number.isFinite(amount) && amount>=(unit==='Un'?1:0.001) && (unit!=='Un' || Number.isInteger(amount));
   const matching = items.filter(item=>normalizeSearch(item.title).includes(normalizeSearch(query.trim())));
   const ordered = [...matching].sort((a,b)=>sort==='title'?a.title.localeCompare(b.title,'es-AR'):sort==='reverse'?b.id-a.id:a.id-b.id);
   const pending = ordered.filter(item=>!item.completed), done=ordered.filter(item=>item.completed);
   const visible = tab==='pending'?pending:done;
-  const itemCard = item => <article className={'task ' + (item.completed ? 'done' : '')} key={item.id}>
-        <label className="task-check"><input type="checkbox" checked={item.completed} disabled={blocked}
-          onChange={e => { const completed = e.target.checked; action(() => api('/items/' + item.id + '/completion', { code, method: 'PUT', body: { completed } })); }}/><span>{item.title}</span></label>
-        <p className="muted">Anotado por {authorLabel(item.created_by,item.created_by_id)}</p>
-        {item.completed_at && <p className="muted">Realizado el {stamp(item.completed_at)} por {authorLabel(item.completed_by,item.completed_by_id)}</p>}
-        <button className="text-button" aria-expanded={history?.id === item.id} onClick={() => setHistory(history?.id === item.id ? null : item)}>Ver historial</button>
-      </article>;
+  const selected = history == null ? null : items.find(item=>item.id===history);
+  const closeHistory=()=>setHistory(null);
+  const historyPanel = (item,inline) => <ItemHistoryPanel key={item.id} item={item} code={code} revision={revision} close={closeHistory} inline={inline}/>;
+  const itemCard = item => <ItemCard key={item.id} item={item} blocked={blocked}
+    historyOpen={selected?.id===item.id} showHistory={()=>setHistory(selected?.id===item.id?null:item.id)}
+    complete={completed=>{ if(!blocked && completed!==item.completed) action(()=>api('/items/' + item.id + '/completion', {code,method:'PUT',body:{completed}})); }}>
+    {!layout.boardMode && selected?.id===item.id && historyPanel(item,true)}
+  </ItemCard>;
   return <section className="panel main-panel" aria-busy={loading}>
     <div className="section-header">
       <div><p className="eyebrow">TAREAS COMPARTIDAS</p><h2>{list.name}</h2></div>
@@ -172,25 +254,32 @@ function ListView({ list, code, revision, busy, action, refresh }) {
               }}>{label} <span className="tab-count">{items.filter(item => item.completed === (value === 'done')).length}</span></button>)}
         </div>}
     <Status loading={loading} error={error}/>
-    <div className="task-toolbar"><SearchTools {...{query,setQuery,sort,setSort}}/>
-    <form className="item-form task-form" onSubmit={async e => {
+
+    <div className="task-toolbar item-toolbar"><SearchTools {...{query,setQuery,sort,setSort}}/>
+    <form className="item-form task-form quantity-form" onSubmit={async e => {
       e.preventDefault();
-      if (await action(() => api('/lists/' + list.id + '/items', { code, method: 'POST', body: { title: title.trim() } }))) {
-        setTitle(''); setTab('pending'); setQuery('');
+      if (!validQuantity || !title.trim() || blocked) return;
+      if (await action(() => api('/lists/' + list.id + '/items', { code, method: 'POST', body: { title: title.trim(), quantity:amount, unit } }))) {
+        setTitle(''); setQuantity('1'); setUnit('Un'); setTab('pending'); setQuery('');
       }
     }}>
-      <label><span className="sr-only">¿Qué querés anotar?</span><input required maxLength={200} disabled={busy} value={title} onChange={e => setTitle(e.target.value)} placeholder="¿Qué falta?"/></label>
-      <button aria-label="Agregar elemento" disabled={blocked || !title.trim()}>＋ Agregar</button>
+      <label className="item-title-field"><span className="sr-only">¿Qué querés anotar?</span><input name="title" required maxLength={200} disabled={busy} value={title} onChange={e => setTitle(e.target.value)} placeholder="¿Qué falta?"/></label>
+      <label className="item-qty-field"><span className="sr-only">Cantidad</span><input type="number" name="quantity" aria-label="Cantidad" inputMode={unit==='Un'?'numeric':'decimal'} required min={unit==='Un'?'1':'0.001'} step={unit==='Un'?'1':'any'} disabled={busy} value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
+      <label className="item-unit-field"><span className="sr-only">Unidad</span><select name="unit" aria-label="Unidad" disabled={busy} value={unit} onChange={e=>setUnit(e.target.value)}>
+        <option value="Un">Un</option><option value="Kg">Kg</option><option value="Gr">Gr</option>
+      </select></label>
+      <button aria-label="Agregar elemento" disabled={blocked || !title.trim() || !validQuantity}>＋ Agregar</button>
     </form></div>
-    {layout.boardMode ? <div className="workflow-lanes two-lanes" aria-label="Tareas por estado">
+    <p className="swipe-hint">{tab==='done'?'Deslizá hacia la izquierda para volver a pendientes.':'Deslizá hacia la derecha para marcar como hecho.'}</p>
+    {layout.boardMode ? <div className={'workflow-lanes two-lanes'+(selected?' with-item-history':'')} aria-label="Tareas por estado">
       <WorkflowLane status="pending" label="Pendientes" count={pending.length} loading={loading} empty={query?'Sin coincidencias':'Todo al día. Agregá una tarea arriba.'}>{pending.map(itemCard)}</WorkflowLane>
       <WorkflowLane status="done" label="Hechos" count={done.length} loading={loading} empty={query?'Sin coincidencias':'Las tareas completadas aparecen acá.'}>{done.map(itemCard)}</WorkflowLane>
+      {selected && historyPanel(selected,false)}
     </div> : <div id="list-panel" role="tabpanel" aria-labelledby={'tab-' + tab}>
+      {selected && !visible.some(item=>item.id===selected.id) && historyPanel(selected,true)}
       {!loading && !error && !visible.length && <p className="empty-small">{query?'No hay coincidencias.':tab === 'done' ? 'Todavía no hay elementos hechos.' : 'No hay pendientes. ¡Todo al día!'}</p>}
       <div className="tasks">{visible.map(itemCard)}</div>
     </div>}
-    {history && <><button className="text-button" onClick={() => setHistory(null)}>Cerrar historial</button><History task={history} kind="items" code={code} revision={revision}/></>}
-
   </section>;
 }
 

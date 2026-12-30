@@ -102,7 +102,7 @@ class MigrationTest(unittest.TestCase):
 
     def test_v2_to_v3_preserves_existing_items_and_events(self):
         # Produce actual v2 schema (same migration path, skipping only v3).
-        with patch('backend.migrations.migrate_authorship'), patch('backend.migrations.migrate_uruk'), patch('backend.migrations.migrate_board_hierarchy'), patch('backend.migrations.migrate_beta'), patch('backend.migrations.migrate_room_owners'):
+        with patch('backend.migrations.migrate_authorship'), patch('backend.migrations.migrate_uruk'), patch('backend.migrations.migrate_board_hierarchy'), patch('backend.migrations.migrate_beta'), patch('backend.migrations.migrate_room_owners'), patch('backend.migrations.migrate_item_quantities'):
             Store(self.path)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT INTO items(id,list_id,title,created_at,completed_at) VALUES(1,5,'Pan','2026-12-24T10:00:00+00:00','2026-12-24T11:00:00+00:00')")
@@ -113,7 +113,7 @@ class MigrationTest(unittest.TestCase):
         with store.connect() as db:
             for table, rows in before.items():
                 self.assertEqual([tuple(r)[:len(rows[0])] for r in db.execute('SELECT * FROM '+table+' ORDER BY rowid')], rows)
-            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 7)
+            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 8)
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
         self.assertIsNone(store.items(1,5)[0]['created_by'])
         self.assertIsNone(store.items(1,5)[0]['completed_by'])
@@ -121,6 +121,23 @@ class MigrationTest(unittest.TestCase):
         self.assertTrue(store.migration_backup.is_file())
         with closing(sqlite3.connect(store.migration_backup)) as db:
             self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 2)
+        self.assertIsNone(Store(self.path).migration_backup)
+
+    def test_v7_quantity_defaults_preserve_old_item_and_history(self):
+        with patch('backend.migrations.migrate_item_quantities'):
+            Store(self.path)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 7)
+            db.execute("INSERT INTO items(id,list_id,title,created_at,completed_at,created_by) VALUES(1,5,'Pan','start','end','Ana')")
+            db.execute("INSERT INTO item_history(item_id,completed,changed_at,actor) VALUES(1,1,'end','Ana')")
+        store = Store(self.path)
+        item, history = store.items(1,5)[0], store.item_history(1,1)[0]
+        self.assertEqual((item['title'], item['created_by'], item['completed'], item['quantity'], item['unit']),
+                         ('Pan', 'Ana', True, 1, 'Un'))
+        self.assertEqual((history['actor'], history['changed_at'], history['event_type'], history['quantity'], history['unit']),
+                         ('Ana', 'end', 'completion', 1, 'Un'))
+        with closing(sqlite3.connect(store.migration_backup)) as db:
+            self.assertEqual(db.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 7)
         self.assertIsNone(Store(self.path).migration_backup)
 
     def test_old_task_writers_are_blocked_after_migration(self):

@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat
 
 from backend.store import DomainError, Store
 from backend.identity import Identity, SESSION_TTL_SECONDS
@@ -37,8 +37,12 @@ class ActorInput(BaseModel):
     actor: str | None = Field(default=None, min_length=1, max_length=80)
 
 
-class ItemInput(ActorInput):
-    model_config = ConfigDict(str_strip_whitespace=True, extra='forbid')
+class ItemQuantityInput(ActorInput):
+    quantity: StrictFloat = 1
+    unit: Literal['Un', 'Kg', 'Gr'] = 'Un'
+
+
+class ItemInput(ItemQuantityInput):
     title: str = Field(min_length=1, max_length=200)
 
 
@@ -98,7 +102,7 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False, beta_mod
     cookie_name = 'uruk_session'
     signup_attempts = deque()
     signup_lock = Lock()
-    app = FastAPI(title='Uruk · Listas compartidas', version='2.5.0', description='API de salas con cuenta, código de invitación y calendario.')
+    app = FastAPI(title='Uruk · Listas compartidas', version='2.6.0', description='API de salas con cuenta, código de invitación y calendario.')
     # Legacy mode is used only by isolated regression tests; the real app always requires a session.
     app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173', 'http://127.0.0.1:5173'],
                        allow_methods=['GET', 'POST', 'PUT'], allow_headers=['Content-Type', 'X-Room-Code'])
@@ -281,7 +285,15 @@ def create_app(db_path=None, *, require_auth=True, secure_cookie=False, beta_mod
 
     @app.post('/api/v1/lists/{list_id}/items', status_code=201)
     def create_item(list_id: int, body: ItemInput, current: Room):
-        return store.create_item(current['id'], list_id, body.title, actor=actor_label(current, body.actor), actor_id=actor_id(current))
+        return store.create_item(current['id'], list_id, body.title, actor=actor_label(current, body.actor),
+                                 actor_id=actor_id(current), quantity=body.quantity, unit=body.unit,
+                                 record_creation=bool(body.model_fields_set & {'quantity', 'unit'}))
+
+    @app.patch('/api/v1/items/{item_id}')
+    def update_item_quantity(item_id: int, body: ItemQuantityInput, current: Room):
+        changes = body.model_dump(include={'quantity', 'unit'}, exclude_unset=True)
+        return store.update_item_quantity(current['id'], item_id, changes,
+                                          actor=actor_label(current, body.actor), actor_id=actor_id(current))
 
     @app.put('/api/v1/items/{item_id}/completion')
     def complete_item(item_id: int, body: CompletionInput, current: Room):
